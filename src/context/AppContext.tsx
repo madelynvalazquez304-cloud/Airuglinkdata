@@ -22,7 +22,7 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Initialize country: DRC (+243) is strictly default under numbers selection
+  // Initialize country: Congo (+242) is strictly default under numbers selection
   const [country, setCountryState] = useState<CountryInfo>(() => {
     const savedCountryId = safeStorage.getItem('airtel_country_id');
     if (savedCountryId) {

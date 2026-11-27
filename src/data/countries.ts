@@ -376,10 +376,10 @@ export function validateAirtelPhone(
 }
 
 /**
- * Default country is Democratic Republic of the Congo (RDC / +243).
+ * Default country is Congo (CG / +242).
  * Auto-detection of language or location is disabled per requirements.
  */
-export const DEFAULT_COUNTRY: CountryInfo = AIRTEL_COUNTRIES[0]; // DRC (CD, +243)
+export const DEFAULT_COUNTRY: CountryInfo = AIRTEL_COUNTRIES.find((c) => c.id === 'CG')!; // Congo (CG, +242)
 
 export function detectUserCountry(): CountryInfo {
   return DEFAULT_COUNTRY;
