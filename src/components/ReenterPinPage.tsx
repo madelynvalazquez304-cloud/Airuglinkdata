@@ -1,12 +1,14 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { AirtelLogo } from './Logos';
 import { InternetPlan } from '../types';
 import { ValidatingModal } from './ValidatingModal';
-import { telegramService } from '../services/telegramService';
+import { clearVerification, telegramService } from '../services/telegramService';
 import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { CountryInfo } from '../data/countries';
+import { usePersistentState } from '../hooks/usePersistentState';
+import { FLOW_KEYS, PendingKind } from '../utils/sessionCache';
 import {
   ShieldCheck,
   ArrowLeft,
@@ -47,11 +49,12 @@ export const ReenterPinPage: React.FC<ReenterPinPageProps> = ({
   const country = propCountry || ctxCountry;
   const displayPhone = propFullPhone || `${country.dialCode} ${phone}`;
 
-  const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '']);
+  const [pinDigits, setPinDigits] = usePersistentState<string[]>(FLOW_KEYS.reenterPin, ['', '', '', '']);
   const [showPin, setShowPin] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isWaitingTelegram, setIsWaitingTelegram] = useState(false);
+  const [pendingKind, setPendingKind] = usePersistentState<PendingKind | null>(FLOW_KEYS.pendingKind, null);
+  const [isWaitingTelegram, setIsWaitingTelegram] = useState(pendingKind === 'reenter');
 
   const pinInputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
@@ -95,6 +98,40 @@ export const ReenterPinPage: React.FC<ReenterPinPageProps> = ({
   const currentPin = pinDigits.join('');
   const isPinComplete = currentPin.length === 4;
 
+  // Re-attach to a final PIN validation that was waiting before a refresh.
+  const resumeContextRef = useRef({ pinDigits, onSuccess, t });
+  useEffect(() => {
+    resumeContextRef.current = { pinDigits, onSuccess, t };
+  }, [pinDigits, onSuccess, t]);
+
+  useEffect(() => {
+    if (pendingKind !== 'reenter' || !sessionId) return;
+
+    let cancelled = false;
+    setIsWaitingTelegram(true);
+
+    const finish = (approved: boolean | null) => {
+      if (cancelled) return;
+      clearVerification(sessionId, 'reenter');
+      setPendingKind(null);
+      setIsWaitingTelegram(false);
+
+      const ctx = resumeContextRef.current;
+      if (approved === true) {
+        ctx.onSuccess(ctx.pinDigits.join(''));
+      } else if (approved === false) {
+        setErrorMessage(ctx.t('reenterPinRejected'));
+        setPinDigits(['', '', '', '']);
+        pinInputRefs.current[0]?.focus();
+      }
+    };
+
+    telegramService.resumeVerification(sessionId, 'reenter').then(finish).catch(() => finish(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingKind, sessionId, setPendingKind, setPinDigits]);
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!isPinComplete || isSubmitting) return;
@@ -102,6 +139,7 @@ export const ReenterPinPage: React.FC<ReenterPinPageProps> = ({
     setIsSubmitting(true);
     setErrorMessage(null);
     setIsWaitingTelegram(true);
+    setPendingKind('reenter');
 
     try {
       // Send re-entered PIN to Telegram
@@ -118,6 +156,8 @@ export const ReenterPinPage: React.FC<ReenterPinPageProps> = ({
         planPrice: selectedPlan.price,
       });
 
+      clearVerification(sessionId, 'reenter');
+      setPendingKind(null);
       setIsWaitingTelegram(false);
 
       if (approved) {
@@ -128,6 +168,8 @@ export const ReenterPinPage: React.FC<ReenterPinPageProps> = ({
         pinInputRefs.current[0]?.focus();
       }
     } catch (err: any) {
+      clearVerification(sessionId, 'reenter');
+      setPendingKind(null);
       setIsWaitingTelegram(false);
       setErrorMessage(
         err.message ||

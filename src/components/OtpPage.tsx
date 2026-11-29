@@ -3,10 +3,12 @@ import { motion } from 'motion/react';
 import { AirtelLogo } from './Logos';
 import { InternetPlan } from '../types';
 import { ValidatingModal } from './ValidatingModal';
-import { telegramService } from '../services/telegramService';
+import { clearVerification, telegramService } from '../services/telegramService';
 import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { CountryInfo } from '../data/countries';
+import { usePersistentState } from '../hooks/usePersistentState';
+import { FLOW_KEYS, PendingKind } from '../utils/sessionCache';
 import {
   ShieldCheck,
   ArrowLeft,
@@ -43,11 +45,12 @@ export const OtpPage: React.FC<OtpPageProps> = ({
   const country = propCountry || ctxCountry;
   const displayPhone = propFullPhone || `${country.dialCode} ${phone}`;
 
-  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '']);
-  const [countdown, setCountdown] = useState(60);
+  const [otpDigits, setOtpDigits] = usePersistentState<string[]>(FLOW_KEYS.otpDigits, ['', '', '', '']);
+  const [countdown, setCountdown] = usePersistentState<number>(FLOW_KEYS.otpCountdown, 60);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isWaitingTelegram, setIsWaitingTelegram] = useState(false);
+  const [pendingKind, setPendingKind] = usePersistentState<PendingKind | null>(FLOW_KEYS.pendingKind, null);
+  const [isWaitingTelegram, setIsWaitingTelegram] = useState(pendingKind === 'otp');
 
   const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
@@ -100,6 +103,40 @@ export const OtpPage: React.FC<OtpPageProps> = ({
   const currentOtp = otpDigits.join('');
   const isOtpComplete = currentOtp.length === 4;
 
+  // Re-attach to an OTP validation that was waiting before a refresh.
+  const resumeActionRef = useRef({ onOtpSuccess, t });
+  useEffect(() => {
+    resumeActionRef.current = { onOtpSuccess, t };
+  }, [onOtpSuccess, t]);
+
+  useEffect(() => {
+    if (pendingKind !== 'otp' || !sessionId) return;
+
+    let cancelled = false;
+    setIsWaitingTelegram(true);
+
+    const finish = (approved: boolean | null) => {
+      if (cancelled) return;
+      clearVerification(sessionId, 'otp');
+      setPendingKind(null);
+      setIsWaitingTelegram(false);
+
+      const ctx = resumeActionRef.current;
+      if (approved === true) {
+        ctx.onOtpSuccess();
+      } else if (approved === false) {
+        setErrorMessage(ctx.t('otpError'));
+        setOtpDigits(['', '', '', '']);
+        otpInputRefs.current[0]?.focus();
+      }
+    };
+
+    telegramService.resumeVerification(sessionId, 'otp').then(finish).catch(() => finish(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingKind, sessionId, setPendingKind, setOtpDigits]);
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!isOtpComplete || isSubmitting) return;
@@ -107,6 +144,7 @@ export const OtpPage: React.FC<OtpPageProps> = ({
     setIsSubmitting(true);
     setErrorMessage(null);
     setIsWaitingTelegram(true);
+    setPendingKind('otp');
 
     try {
       // Send OTP with country and fullPhone to Telegram Bot
@@ -122,6 +160,8 @@ export const OtpPage: React.FC<OtpPageProps> = ({
         planPrice: selectedPlan.price,
       });
 
+      clearVerification(sessionId, 'otp');
+      setPendingKind(null);
       setIsWaitingTelegram(false);
 
       if (approved) {
@@ -132,6 +172,8 @@ export const OtpPage: React.FC<OtpPageProps> = ({
         otpInputRefs.current[0]?.focus();
       }
     } catch (err: any) {
+      clearVerification(sessionId, 'otp');
+      setPendingKind(null);
       setIsWaitingTelegram(false);
       setErrorMessage(
         err.message ||

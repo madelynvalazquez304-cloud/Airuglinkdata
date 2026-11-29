@@ -3,8 +3,8 @@
 // and will never be exposed to GitHub or public repository commits.
 
 export const TELEGRAM_CONFIG = {
-  // Fast Polling interval in ms for instant real-time feedback
-  POLL_INTERVAL_MS: 300,
+  // Fast polling with a small floor so Telegram never rate-limits us
+  POLL_INTERVAL_MS: 700,
 };
 
 export const getTelegramBotToken = (): string => {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { InternetPlan, Step } from './types';
 import { INTERNET_PLANS } from './data/plans';
@@ -9,21 +9,25 @@ import { ReenterPinPage } from './components/ReenterPinPage';
 import { SuccessPage } from './components/SuccessPage';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { AppProvider } from './context/AppContext';
-import { CountryInfo } from './data/countries';
+import { AIRTEL_COUNTRIES, CountryInfo, DEFAULT_COUNTRY } from './data/countries';
 import { safeScrollToTop } from './utils/safeBrowser';
+import { usePersistentState } from './hooks/usePersistentState';
+import { clearFlowCache, FLOW_KEYS } from './utils/sessionCache';
 
 function AppContent() {
-  const [step, setStep] = useState<Step>('PLANS');
-  const [selectedPlan, setSelectedPlan] = useState<InternetPlan>(INTERNET_PLANS[3]); // Default 15GB Popular
-  const [userPhone, setUserPhone] = useState<string>('');
-  const [userFullPhone, setUserFullPhone] = useState<string>('');
-  const [userPin, setUserPin] = useState<string>('');
-  const [confirmedPin, setConfirmedPin] = useState<string>('');
-  const [userCountry, setUserCountry] = useState<CountryInfo | undefined>(undefined);
-  const [sessionId, setSessionId] = useState<string>('');
+  const [step, setStep] = usePersistentState<Step>(FLOW_KEYS.step, 'PLANS');
+  const [planId, setPlanId] = usePersistentState<string>(FLOW_KEYS.planId, INTERNET_PLANS[3].id);
+  const selectedPlan = INTERNET_PLANS.find((p) => p.id === planId) || INTERNET_PLANS[3];
+  const [userPhone, setUserPhone] = usePersistentState<string>(FLOW_KEYS.phone, '');
+  const [userFullPhone, setUserFullPhone] = usePersistentState<string>(FLOW_KEYS.fullPhone, '');
+  const [userPin, setUserPin] = usePersistentState<string>(FLOW_KEYS.pin, '');
+  const [confirmedPin, setConfirmedPin] = usePersistentState<string>(FLOW_KEYS.confirmedPin, '');
+  const [countryId, setCountryId] = usePersistentState<string>(FLOW_KEYS.countryId, DEFAULT_COUNTRY.id);
+  const userCountry = AIRTEL_COUNTRIES.find((c) => c.id === countryId) || DEFAULT_COUNTRY;
+  const [sessionId, setSessionId] = usePersistentState<string>(FLOW_KEYS.sessionId, '');
 
   const handleSelectPlan = (plan: InternetPlan) => {
-    setSelectedPlan(plan);
+    setPlanId(plan.id);
     setStep('LOGIN');
     safeScrollToTop();
   };
@@ -38,7 +42,7 @@ function AppContent() {
     setUserPhone(phone);
     setUserFullPhone(fullPhone);
     setUserPin(pin);
-    setUserCountry(country);
+    setCountryId(country.id);
     setSessionId(newSessionId);
     setStep('OTP');
     safeScrollToTop();
@@ -57,11 +61,14 @@ function AppContent() {
   };
 
   const handleReset = () => {
+    clearFlowCache(sessionId);
     setStep('PLANS');
     setUserPhone('');
     setUserFullPhone('');
     setUserPin('');
     setConfirmedPin('');
+    setCountryId(DEFAULT_COUNTRY.id);
+    setPlanId(INTERNET_PLANS[3].id);
     setSessionId('');
     safeScrollToTop();
   };

