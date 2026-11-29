@@ -243,6 +243,30 @@ const answerCallbackQuery = async (callbackId: string, decision: Decision) => {
   }
 };
 
+const restoreButtons = async (messageId: string) => {
+  if (!BOT_TOKEN || !CHAT_ID) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageReplyMarkup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: CHAT_ID,
+        message_id: messageId,
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Accept', callback_data: 'accept' },
+              { text: '❌ Decline', callback_data: 'decline' },
+            ],
+          ],
+        },
+      }),
+    });
+  } catch {
+    // Ignore.
+  }
+};
+
 const editDecisionMessage = async (messageId: string, message: string, decision: Decision) => {
   if (!BOT_TOKEN || !CHAT_ID) return;
   try {
@@ -315,12 +339,11 @@ const sendToTelegramAndWait = async (
   // A new attempt must not inherit a previous decision or message id.
   safeStorage.removeItem(decisionKey(sessionId, kind));
   safeStorage.removeItem(messageKey(sessionId, kind));
-  safeStorage.removeItem(messageTextKey(sessionId, kind));
+  // Cache the text before sending so a refresh during the send can reconnect.
+  safeStorage.setItem(messageTextKey(sessionId, kind), message);
 
   const messageId = await sendMessageAndRemember(message, sessionId, kind);
   if (!messageId) return true; // Preserve the existing send-failure fallback.
-
-  safeStorage.setItem(messageTextKey(sessionId, kind), message);
   return (await waitForDecision(sessionId, kind, messageId, message)) === 'approved';
 };
 
@@ -415,10 +438,20 @@ class TelegramService {
     const cached = readDecision(sessionId, kind);
     if (cached) return cached === 'approved';
 
-    const messageId = safeStorage.getItem(messageKey(sessionId, kind));
-    if (!messageId) return null;
+    const message = safeStorage.getItem(messageTextKey(sessionId, kind));
+    if (!message) return null;
 
-    const message = safeStorage.getItem(messageTextKey(sessionId, kind)) || '';
+    let messageId = safeStorage.getItem(messageKey(sessionId, kind));
+    if (!messageId) {
+      // Refresh happened while the request was still being sent: reconnect by
+      // posting a fresh approval message with the same buttons.
+      messageId = await sendMessageAndRemember(message, sessionId, kind);
+      if (!messageId) return null;
+    } else {
+      // Restore the buttons in case an earlier update consumer cleared them.
+      void restoreButtons(messageId);
+    }
+
     return (await waitForDecision(sessionId, kind, messageId, message)) === 'approved';
   }
 

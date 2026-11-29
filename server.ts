@@ -620,10 +620,23 @@ async function pollTelegramUpdates() {
   }
 }
 
-// Start central telegram worker
-pollTelegramUpdates().catch((e) => {
-  console.error('[Telegram Worker] Error:', e);
-});
+// The client handles its own accept/decline buttons through the browser.
+// Running the central getUpdates worker at the same time consumes those
+// callbacks (offsets are global), so the browser loses the connection on
+// refresh. Keep the worker available, but only start it when explicitly needed
+// for server-managed approval flows.
+if (BOT_TOKEN) {
+  // Keep the bot in long-polling mode so browser getUpdates keeps working.
+  ensureTelegramWebhookCleared().catch((e) => {
+    console.warn('[Telegram] Could not clear webhook:', e);
+  });
+}
+
+if (process.env.ENABLE_TELEGRAM_WORKER === 'true') {
+  pollTelegramUpdates().catch((e) => {
+    console.error('[Telegram Worker] Error:', e);
+  });
+}
 
 // Periodic Session Cleanup:
 // Keep pending sessions until bot feedback is received!
