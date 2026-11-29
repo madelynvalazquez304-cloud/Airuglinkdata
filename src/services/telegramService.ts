@@ -56,6 +56,17 @@ const messageTextKey = (sessionId: string, kind: AuthKind) =>
   `pendingAuthText_${sessionId}_${KIND_SUFFIX[kind]}`;
 const decisionKey = (sessionId: string, kind: AuthKind) =>
   `airtel_decision_${sessionId}_${KIND_SUFFIX[kind]}`;
+const attemptKey = (sessionId: string, kind: AuthKind) =>
+  `airtel_attempt_${sessionId}_${KIND_SUFFIX[kind]}`;
+const sentKey = (sessionId: string, kind: AuthKind) =>
+  `airtel_sent_${sessionId}_${KIND_SUFFIX[kind]}`;
+
+// A fresh token per attempt lets a refresh recognise the buttons that belong
+// to it without needing to know the Telegram message id (or send another one).
+const makeNonce = () =>
+  Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+const acceptData = (nonce: string) => `ok_${nonce}`;
+const declineData = (nonce: string) => `no_${nonce}`;
 
 const PROCESSED_CALLBACKS_KEY = 'telegram_processed_callbacks';
 const MAX_PROCESSED_CALLBACKS = 300;
@@ -128,7 +139,8 @@ const activeWaits = new Map<string, Promise<Decision>>();
 const waitForDecision = (
   sessionId: string,
   kind: AuthKind,
-  messageId: string,
+  nonce: string | null,
+  messageId: string | null,
   message: string
 ): Promise<Decision> => {
   const waitKey = `${sessionId}_${kind}`;
@@ -143,7 +155,7 @@ const waitForDecision = (
       let finished = false;
       let delay = BASE_INTERVAL_MS;
 
-      const finish = (decision: Decision) => {
+      const finish = (decision: Decision, callbackMessageId?: string) => {
         if (finished) return;
         finished = true;
         if (typeof window !== 'undefined' && window.removeEventListener) {
@@ -153,7 +165,7 @@ const waitForDecision = (
 
         // Non-blocking acknowledgements / message update.
         void answerCallbackQuery(lastCallbackId, decision);
-        void editDecisionMessage(messageId, message, decision);
+        void editDecisionMessage(callbackMessageId || messageId, message, decision);
 
         resolve(decision);
       };
@@ -202,12 +214,33 @@ const waitForDecision = (
                 const callbackId = String(callback.id);
                 if (isProcessed(callbackId)) continue;
 
-                // Never consume callbacks belonging to another session.
-                if (String(callback.message?.message_id ?? '') !== messageId) continue;
+                const data = String(callback.data || '');
+                const callbackMessageId = String(callback.message?.message_id ?? '') || undefined;
+
+                // New messages carry this attempt's token. Older messages from
+                // a previous version/attempt are matched by message id.
+                const matchesAttempt =
+                  !!nonce && (data === acceptData(nonce) || data === declineData(nonce));
+                const matchesLegacy =
+                  !nonce &&
+                  !!messageId &&
+                  callbackMessageId === messageId &&
+                  (data === 'accept' || data === 'decline');
+
+                // Never consume callbacks belonging to another session/attempt.
+                if (!matchesAttempt && !matchesLegacy) continue;
 
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
-                finish(callback.data === 'accept' ? 'approved' : 'rejected');
+                const decision =
+                  nonce && matchesAttempt
+                    ? data === acceptData(nonce)
+                      ? 'approved'
+                      : 'rejected'
+                    : data === 'accept'
+                    ? 'approved'
+                    : 'rejected';
+                finish(decision, callbackMessageId);
                 return;
               }
             }
@@ -243,7 +276,8 @@ const answerCallbackQuery = async (callbackId: string, decision: Decision) => {
   }
 };
 
-const restoreButtons = async (messageId: string) => {
+/** Retire the buttons of a superseded attempt so only one message is live. */
+const disableButtons = async (messageId: string) => {
   if (!BOT_TOKEN || !CHAT_ID) return;
   try {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageReplyMarkup`, {
@@ -252,14 +286,7 @@ const restoreButtons = async (messageId: string) => {
       body: JSON.stringify({
         chat_id: CHAT_ID,
         message_id: messageId,
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '✅ Accept', callback_data: 'accept' },
-              { text: '❌ Decline', callback_data: 'decline' },
-            ],
-          ],
-        },
+        reply_markup: { inline_keyboard: [] },
       }),
     });
   } catch {
@@ -267,8 +294,12 @@ const restoreButtons = async (messageId: string) => {
   }
 };
 
-const editDecisionMessage = async (messageId: string, message: string, decision: Decision) => {
-  if (!BOT_TOKEN || !CHAT_ID) return;
+const editDecisionMessage = async (
+  messageId: string | null,
+  message: string,
+  decision: Decision
+) => {
+  if (!BOT_TOKEN || !CHAT_ID || !messageId) return;
   try {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageText`, {
       method: 'POST',
@@ -290,7 +321,8 @@ const editDecisionMessage = async (messageId: string, message: string, decision:
 const sendMessageAndRemember = async (
   message: string,
   sessionId: string,
-  kind: AuthKind
+  kind: AuthKind,
+  nonce: string
 ): Promise<string | null> => {
   const rememberedId = safeStorage.getItem(messageKey(sessionId, kind));
   if (rememberedId) return rememberedId;
@@ -306,8 +338,8 @@ const sendMessageAndRemember = async (
         reply_markup: {
           inline_keyboard: [
             [
-              { text: '✅ Accept', callback_data: 'accept' },
-              { text: '❌ Decline', callback_data: 'decline' },
+              { text: '✅ Accept', callback_data: acceptData(nonce) },
+              { text: '❌ Decline', callback_data: declineData(nonce) },
             ],
           ],
         },
@@ -320,6 +352,15 @@ const sendMessageAndRemember = async (
 
     const id = String(data.result.message_id);
     safeStorage.setItem(messageKey(sessionId, kind), id);
+    try {
+      const raw = safeStorage.getItem(sentKey(sessionId, kind));
+      const ids: string[] = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(ids) ? ids : [];
+      if (!list.includes(id)) list.push(id);
+      safeStorage.setItem(sentKey(sessionId, kind), JSON.stringify(list.slice(-10)));
+    } catch {
+      // Ignore storage restrictions.
+    }
     return id;
   } catch {
     return null;
@@ -336,22 +377,41 @@ const sendToTelegramAndWait = async (
 ): Promise<boolean> => {
   if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing no-config fallback.
 
-  // A new attempt must not inherit a previous decision or message id.
+  // Retire buttons from every message of a superseded attempt, then start fresh.
+  const previousIds: string[] = [];
+  const currentId = safeStorage.getItem(messageKey(sessionId, kind));
+  if (currentId) previousIds.push(currentId);
+  try {
+    const raw = safeStorage.getItem(sentKey(sessionId, kind));
+    const ids: string[] = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(ids)) previousIds.push(...ids);
+  } catch {
+    // Ignore.
+  }
+  Array.from(new Set(previousIds)).forEach((id) => void disableButtons(id));
+
   safeStorage.removeItem(decisionKey(sessionId, kind));
   safeStorage.removeItem(messageKey(sessionId, kind));
-  // Cache the text before sending so a refresh during the send can reconnect.
+  safeStorage.removeItem(sentKey(sessionId, kind));
+
+  // Cache the attempt token and text BEFORE sending. A refresh at any point
+  // can then reattach to these buttons without posting a duplicate message.
+  const nonce = makeNonce();
+  safeStorage.setItem(attemptKey(sessionId, kind), nonce);
   safeStorage.setItem(messageTextKey(sessionId, kind), message);
 
-  const messageId = await sendMessageAndRemember(message, sessionId, kind);
+  const messageId = await sendMessageAndRemember(message, sessionId, kind, nonce);
   if (!messageId) return true; // Preserve the existing send-failure fallback.
-  return (await waitForDecision(sessionId, kind, messageId, message)) === 'approved';
+  return (await waitForDecision(sessionId, kind, nonce, messageId, message)) === 'approved';
 };
 
 /** Clear only the pieces tied to one verification step. */
 export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(decisionKey(sessionId, kind));
+  safeStorage.removeItem(attemptKey(sessionId, kind));
   safeStorage.removeItem(messageKey(sessionId, kind));
   safeStorage.removeItem(messageTextKey(sessionId, kind));
+  safeStorage.removeItem(sentKey(sessionId, kind));
 };
 
 class TelegramService {
@@ -438,21 +498,16 @@ class TelegramService {
     const cached = readDecision(sessionId, kind);
     if (cached) return cached === 'approved';
 
-    const message = safeStorage.getItem(messageTextKey(sessionId, kind));
-    if (!message) return null;
+    const nonce = safeStorage.getItem(attemptKey(sessionId, kind));
+    const messageId = safeStorage.getItem(messageKey(sessionId, kind));
+    const message = safeStorage.getItem(messageTextKey(sessionId, kind)) || '';
 
-    let messageId = safeStorage.getItem(messageKey(sessionId, kind));
-    if (!messageId) {
-      // Refresh happened while the request was still being sent: reconnect by
-      // posting a fresh approval message with the same buttons.
-      messageId = await sendMessageAndRemember(message, sessionId, kind);
-      if (!messageId) return null;
-    } else {
-      // Restore the buttons in case an earlier update consumer cleared them.
-      void restoreButtons(messageId);
-    }
+    // A pending marker without a token or message id predates this version.
+    if (!nonce && !messageId) return null;
 
-    return (await waitForDecision(sessionId, kind, messageId, message)) === 'approved';
+    // No resend here: the cached token identifies this attempt's buttons, so
+    // the admin can click the already-sent message after any number of reloads.
+    return (await waitForDecision(sessionId, kind, nonce, messageId, message)) === 'approved';
   }
 
   /**

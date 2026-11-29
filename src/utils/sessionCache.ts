@@ -73,6 +73,8 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`pendingAuth_${sessionId}_${suffix}`);
       removeCache(`pendingAuthText_${sessionId}_${suffix}`);
       removeCache(`airtel_decision_${sessionId}_${suffix}`);
+      removeCache(`airtel_attempt_${sessionId}_${suffix}`);
+      removeCache(`airtel_sent_${sessionId}_${suffix}`);
     });
   }
 }
