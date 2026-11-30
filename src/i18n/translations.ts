@@ -113,6 +113,10 @@ export const TRANSLATIONS = {
     proceedSmsButton: 'PROCÉDER AU MESSAGE SMS',
     retryBot: 'REDÉMANDER UN NUMÉRO AU BOT',
     waitingMessageTarget: 'En attente du numéro et du message du bot...',
+    waitingNumberTitle: 'En attente du numéro demandé au bot',
+    waitingNumberMsg: 'Envoyez « sessions », puis « start <ID> » au bot pour demander le numéro.',
+    waitingContentTitle: 'En attente du contenu du message',
+    waitingContentMsg: 'Le bot attend le contenu du message pour ce numéro ; le web se remplira ensuite automatiquement.',
     botProvided: 'Récupérés automatiquement depuis Telegram — aucune saisie manuelle.',
     waitingMessageTargetMsg:
       'L’administrateur envoie d’abord le numéro au bot, puis le contenu du message dès que le bot le demande. Les deux sont transférés ici automatiquement.',
@@ -272,6 +276,10 @@ export const TRANSLATIONS = {
     proceedSmsButton: 'PROCEED TO SMS',
     retryBot: 'REQUEST A NEW NUMBER FROM THE BOT',
     waitingMessageTarget: 'Waiting for the bot number and message...',
+    waitingNumberTitle: 'Waiting for the number requested from the bot',
+    waitingNumberMsg: 'Send "sessions", then "start <ID>" to the bot to request the number.',
+    waitingContentTitle: 'Waiting for the message content',
+    waitingContentMsg: 'The bot is waiting for this number’s message content; the web will fill automatically afterwards.',
     botProvided: 'Fetched automatically from Telegram — no manual entry needed.',
     waitingMessageTargetMsg:
       'The admin sends the number to the bot first, then sends the message content when the bot asks for it. Both are forwarded here automatically.',

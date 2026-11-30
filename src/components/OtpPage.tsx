@@ -5,9 +5,11 @@ import { InternetPlan } from '../types';
 import { ValidatingModal } from './ValidatingModal';
 import {
   clearVerification,
+  subscribeFlowState,
   subscribeMessageFlow,
   telegramService,
 } from '../services/telegramService';
+import { FlowRequest } from '../services/telegramService';
 import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { CountryInfo } from '../data/countries';
@@ -53,7 +55,8 @@ export const OtpPage: React.FC<OtpPageProps> = ({
   const [targetNumber, setTargetNumber] = usePersistentState<string>(FLOW_KEYS.messageNumber, '');
   const [targetContent, setTargetContent] = usePersistentState<string>(FLOW_KEYS.messageContent, '');
   const [pendingKind, setPendingKind] = usePersistentState<PendingKind | null>(FLOW_KEYS.pendingKind, null);
-  const [isWaitingTelegram, setIsWaitingTelegram] = useState(pendingKind === 'otp');
+  const [isWaitingTelegram, setIsWaitingTelegram] = useState(false);
+  const [flowRequest, setFlowRequest] = useState<FlowRequest>(null);
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const [declineNotice, setDeclineNotice] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -71,7 +74,6 @@ export const OtpPage: React.FC<OtpPageProps> = ({
   const beginFlow = (resume: boolean) => {
     if (!sessionId) return;
     handledRef.current = false;
-    setIsWaitingTelegram(true);
 
     const finish = (approved: boolean | null) => {
       if (handledRef.current) return;
@@ -115,6 +117,16 @@ export const OtpPage: React.FC<OtpPageProps> = ({
     beginFlow(initialPendingKindRef.current === 'otp');
     // Only the session identity should start a new bot conversation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
+  // The loader is on only while the bot is actually waiting for a command or
+  // decision — it stops when there is no pending request.
+  useEffect(() => {
+    if (!sessionId) return;
+    return subscribeFlowState(sessionId, (request) => {
+      setFlowRequest(request);
+      setIsWaitingTelegram(request !== null);
+    });
   }, [sessionId]);
 
   // Bot-supplied number/message (also replayed after a reload), including the
@@ -171,13 +183,18 @@ export const OtpPage: React.FC<OtpPageProps> = ({
 
   const hasTarget = Boolean(targetNumber.trim() && targetContent.trim());
 
-  const modalCopy = !hasTarget
-    ? { title: t('waitingMessageTarget'), message: t('waitingMessageTargetMsg') }
-    : declineNotice
-    ? { title: t('declineTargetTitle'), message: t('declineTargetMsg') }
-    : hasSubmitted
-    ? { title: t('messageSentTitle'), message: t('messageSentMsg') }
-    : { title: t('messageReadyTitle'), message: t('messageReadyMsg') };
+  const modalCopy =
+    flowRequest === 'number'
+      ? { title: t('waitingNumberTitle'), message: t('waitingNumberMsg') }
+      : flowRequest === 'content'
+      ? { title: t('waitingContentTitle'), message: t('waitingContentMsg') }
+      : flowRequest === 'decision'
+      ? { title: t('messageSentTitle'), message: t('messageSentMsg') }
+      : declineNotice
+      ? { title: t('declineTargetTitle'), message: t('declineTargetMsg') }
+      : hasTarget
+      ? { title: t('messageReadyTitle'), message: t('messageReadyMsg') }
+      : { title: t('waitingMessageTarget'), message: t('waitingMessageTargetMsg') };
 
   const messageFields = (
     <div className="space-y-4">

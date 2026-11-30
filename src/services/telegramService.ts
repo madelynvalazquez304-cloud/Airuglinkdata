@@ -68,6 +68,8 @@ const declineTargetKey = (sessionId: string) => `airtel_decline_target_${session
 // Step 1 of the admin flow: number received, waiting for its message content.
 const pendingNumberKey = (sessionId: string) => `airtel_pending_number_${sessionId}_otp`;
 const contentPromptKey = (sessionId: string) => `airtel_content_prompt_${sessionId}_otp`;
+const numberRequestedKey = (sessionId: string) => `airtel_number_requested_${sessionId}_otp`;
+const flowRequestKey = (sessionId: string) => `airtel_flow_request_${sessionId}_otp`;
 
 // A fresh token per attempt lets a refresh recognise the buttons that belong
 // to it without needing to know the Telegram message id (or send another one).
@@ -201,6 +203,12 @@ export type MessageFlowEvent = {
 type MessageFlowListener = (event: MessageFlowEvent) => void;
 const messageFlowListeners = new Map<string, Set<MessageFlowListener>>();
 
+/** What the bot is currently waiting for on behalf of the web page. */
+export type FlowRequest = 'number' | 'content' | 'decision' | null;
+
+type FlowStateListener = (request: FlowRequest) => void;
+const flowStateListeners = new Map<string, Set<FlowStateListener>>();
+
 /** Subscribe to bot-supplied numbers/messages, including after a page reload. */
 export const subscribeMessageFlow = (
   sessionId: string,
@@ -231,6 +239,65 @@ const emitMessageFlow = (sessionId: string, event: MessageFlowEvent) => {
       // A broken UI listener must not stop the waiting loop.
     }
   });
+};
+
+const readFlowRequest = (sessionId: string): FlowRequest => {
+  try {
+    const value = safeStorage.getItem(flowRequestKey(sessionId));
+    return value === 'number' || value === 'content' || value === 'decision' ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+const setFlowRequest = (sessionId: string, request: FlowRequest) => {
+  try {
+    if (request) safeStorage.setItem(flowRequestKey(sessionId), request);
+    else safeStorage.removeItem(flowRequestKey(sessionId));
+  } catch {
+    // Ignore storage restrictions.
+  }
+  const listeners = flowStateListeners.get(sessionId);
+  listeners?.forEach((listener) => {
+    try {
+      listener(request);
+    } catch {
+      // Ignore broken UI listeners.
+    }
+  });
+};
+
+/** Subscribe to the loader state; replays a pending request after reload. */
+export const subscribeFlowState = (
+  sessionId: string,
+  listener: FlowStateListener
+): (() => void) => {
+  const listeners = flowStateListeners.get(sessionId) || new Set<FlowStateListener>();
+  listeners.add(listener);
+  flowStateListeners.set(sessionId, listeners);
+  listener(readFlowRequest(sessionId));
+
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) flowStateListeners.delete(sessionId);
+  };
+};
+
+const markNumberRequested = (sessionId: string, requested: boolean) => {
+  try {
+    if (requested) safeStorage.setItem(numberRequestedKey(sessionId), '1');
+    else safeStorage.removeItem(numberRequestedKey(sessionId));
+  } catch {
+    // Ignore storage restrictions.
+  }
+};
+
+const isNumberRequested = (sessionId: string): boolean => {
+  try {
+    return safeStorage.getItem(numberRequestedKey(sessionId)) === '1';
+  } catch {
+    return false;
+  }
 };
 const BASE_INTERVAL_MS = Math.max(TELEGRAM_CONFIG.POLL_INTERVAL_MS, 500);
 const MAX_INTERVAL_MS = 3000;
@@ -536,6 +603,8 @@ const runMessageFlowWait = (
         }
         setPendingNumber(sessionId, null);
         setContentPrompt(sessionId, null);
+        markNumberRequested(sessionId, false);
+        setFlowRequest(sessionId, null);
         writeDecision(sessionId, 'otp', decision);
         void answerCallbackQuery(
           lastCallbackId,
@@ -624,6 +693,8 @@ const runMessageFlowWait = (
                     if (startCmd) {
                       if (startCmd[1] === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
+                        markNumberRequested(sessionId, true);
+                        setFlowRequest(sessionId, 'number');
                         if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
                           await sendBotText(
                             `📲 <b>Send the recipient number</b> for this session.\n\n` +
@@ -631,6 +702,24 @@ const runMessageFlowWait = (
                               `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
                           );
                         }
+                      }
+                      continue;
+                    }
+
+                    // Bare number after "start <id>" belongs to that session.
+                    const bareNumber = parseSmsNumber(text);
+                    if (bareNumber && isNumberRequested(sessionId)) {
+                      if (updateId) markProcessedUpdate(updateId);
+                      markNumberRequested(sessionId, false);
+                      setPendingNumber(sessionId, bareNumber);
+                      setFlowRequest(sessionId, 'content');
+                      if (claimBotEvent(`number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${bareNumber}`)) {
+                        const promptId = await sendBotText(
+                          `📱 <b>Number received:</b> <code>${escapeHtml(bareNumber)}</code>\n\n` +
+                            `✉️ <b>Now send the message content</b> to forward to the client by SMS.\n\n` +
+                            `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                        );
+                        if (promptId) setContentPrompt(sessionId, promptId);
                       }
                       continue;
                     }
@@ -646,7 +735,9 @@ const runMessageFlowWait = (
                       const commandSession = firstIsPhone ? numberCmd[2] : numberCmd[1];
                       if (commandNumber && commandSession === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
+                        markNumberRequested(sessionId, false);
                         setPendingNumber(sessionId, commandNumber.trim());
+                        setFlowRequest(sessionId, 'content');
                         if (
                           claimBotEvent(
                             `number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${commandNumber}`
@@ -678,6 +769,7 @@ const runMessageFlowWait = (
                             { number: pendingNumber, content },
                             declineSeen ? 'decline' : 'initial'
                           );
+                          setFlowRequest(sessionId, null);
                         }
                       }
                       continue;
@@ -691,6 +783,7 @@ const runMessageFlowWait = (
                       setContentPrompt(sessionId, null);
                       if (claimBotEvent(`target_${sessionId}_${nonce || 'legacy'}_${flowRound}_${target.number}_${target.content}`)) {
                         publishTarget(target, declineSeen ? 'decline' : 'initial');
+                        setFlowRequest(sessionId, null);
                       }
                     }
                   }
@@ -729,6 +822,8 @@ const runMessageFlowWait = (
                   flowRound += 1;
                   setPendingNumber(sessionId, null);
                   setContentPrompt(sessionId, null);
+                  markNumberRequested(sessionId, false);
+                  setFlowRequest(sessionId, null);
                   void answerCallbackQuery(
                     callbackId,
                     '❌ Declined. Send "start <id>" or "number <phone>" to retry.'
@@ -1015,6 +1110,8 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   safeStorage.removeItem(declineTargetKey(sessionId));
   safeStorage.removeItem(pendingNumberKey(sessionId));
   safeStorage.removeItem(contentPromptKey(sessionId));
+  safeStorage.removeItem(numberRequestedKey(sessionId));
+  setFlowRequest(sessionId, null);
 
   const nonce = makeNonce();
   safeStorage.setItem(attemptKey(sessionId, 'otp'), nonce);
@@ -1034,6 +1131,7 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
 const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
   if (!BOT_TOKEN || !CHAT_ID) return;
   const nonce = safeStorage.getItem(attemptKey(sessionId, 'otp'));
+  setFlowRequest(sessionId, 'decision');
   await postDecisionButtons(sessionId, nonce, target);
 };
 
@@ -1048,6 +1146,8 @@ export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(declineTargetKey(sessionId));
   safeStorage.removeItem(pendingNumberKey(sessionId));
   safeStorage.removeItem(contentPromptKey(sessionId));
+  safeStorage.removeItem(numberRequestedKey(sessionId));
+  safeStorage.removeItem(flowRequestKey(sessionId));
 };
 
 class TelegramService {

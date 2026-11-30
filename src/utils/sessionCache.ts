@@ -83,6 +83,8 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`airtel_decline_target_${sessionId}_${kind}`);
       removeCache(`airtel_pending_number_${sessionId}_${kind}`);
       removeCache(`airtel_content_prompt_${sessionId}_${kind}`);
+      removeCache(`airtel_number_requested_${sessionId}_${kind}`);
+      removeCache(`airtel_flow_request_${sessionId}_${kind}`);
     });
     removeCache(`airtel_decline_autoopen_${sessionId}`);
   }
