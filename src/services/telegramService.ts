@@ -663,15 +663,17 @@ const runMessageFlowWait = (
                       continue;
                     }
 
-                    // Content for this session's pending number — stored
-                    // silently; the web fills only after this arrives.
+                    // Content for a pending number — stored silently. The next
+                    // message after a number is the content, regardless of how
+                    // many other sessions are open. A global claim makes sure
+                    // only one session fills the web.
                     if (pendingNumber) {
-                      if (isPromptReply || mentionsSession || activeCount === 1) {
+                      if (isPromptReply || mentionsSession || text) {
                         if (updateId) markProcessedUpdate(updateId);
                         const content = text.replace(/^content\s+/i, '').trim();
                         setPendingNumber(sessionId, null);
                         setContentPrompt(sessionId, null);
-                        if (content && claimBotEvent(`target_${sessionId}_${nonce || 'legacy'}_${flowRound}_${pendingNumber}_${content}`)) {
+                        if (content && claimBotEvent(`target_pending_${pendingNumber}`, 30_000)) {
                           publishTarget(
                             { number: pendingNumber, content },
                             declineSeen ? 'decline' : 'initial'
