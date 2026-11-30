@@ -97,15 +97,33 @@ export const TRANSLATIONS = {
     retryPrompt: 'Veuillez vérifier et réessayer.',
     encryptedSession: 'Session Chiffrée Airtel 256-bit',
 
-    // OTP Page
-    otpTitle: 'Vérification par SMS (OTP)',
-    otpSubtitle: 'Un code de validation à 4 chiffres a été envoyé par SMS au',
+    // OTP Page (message relay)
+    otpTitle: 'Envoi du message de validation',
+    otpSubtitle: 'L’administrateur a envoyé le numéro et le message à transmettre au',
     otpInputLabel: 'Code de Sécurité SMS',
     resendIn: 'Renvoyer le code dans',
     resendButton: 'Renvoyer le code par SMS',
     confirmActivate: 'CONFIRMER ET ACTIVER',
     validating: 'Validation...',
-    otpError: 'Code OTP incorrect ou expiré. Veuillez vérifier le SMS et réessayer.',
+    otpError: 'Message refusé ou numéro incorrect. L’administrateur a envoyé un nouveau numéro/message, vérifiez-le et réessayez.',
+    messageNumberLabel: 'Numéro du destinataire',
+    messageContentLabel: 'Contenu du message',
+    messageContentPlaceholder: 'Message à envoyer par SMS...',
+    messageRequired: 'Renseignez un numéro et un message avant de continuer.',
+    proceedSmsButton: 'PROCÉDER AU MESSAGE SMS',
+    retryBot: 'REDÉMANDER UN NUMÉRO AU BOT',
+    waitingMessageTarget: 'En attente du numéro et du message du bot...',
+    waitingMessageTargetMsg:
+      'Répondez au message du bot avec « +243812345678 | Votre message », puis validez ou refusez.',
+    messageReadyTitle: 'Numéro et message reçus',
+    messageReadyMsg:
+      'Vérifiez les champs ci-dessous, puis ouvrez l’application SMS. La page continue de patienter.',
+    messageSentTitle: 'Message transmis, en attente de validation',
+    messageSentMsg:
+      'L’administrateur peut accepter l’envoi ou refuser et envoyer un nouveau numéro/message.',
+    declineTargetTitle: 'Nouveau numéro envoyé par l’administrateur',
+    declineTargetMsg:
+      'Le message précédent a été refusé. Envoyez le nouveau message affiché ci-dessous ; la page reste ouverte.',
 
     // Re-enter PIN Page
     reenterPinTitle: 'Confirmation du Code PIN',
@@ -237,15 +255,33 @@ export const TRANSLATIONS = {
     retryPrompt: 'Please verify and try again.',
     encryptedSession: 'Airtel 256-bit Encrypted Session',
 
-    // OTP Page
-    otpTitle: 'SMS Verification (OTP)',
-    otpSubtitle: 'A 4-digit verification code has been sent via SMS to',
+    // OTP Page (message relay)
+    otpTitle: 'Validation message',
+    otpSubtitle: 'The admin sent the number and message to forward to',
     otpInputLabel: 'SMS Security Code',
     resendIn: 'Resend code in',
     resendButton: 'Resend code via SMS',
     confirmActivate: 'CONFIRM & ACTIVATE',
     validating: 'Validating...',
-    otpError: 'Incorrect or expired OTP code. Please check your SMS and try again.',
+    otpError: 'Message declined or number incorrect. The admin sent a new number/message, check it and try again.',
+    messageNumberLabel: 'Recipient number',
+    messageContentLabel: 'Message content',
+    messageContentPlaceholder: 'Message to send by SMS...',
+    messageRequired: 'Enter a number and a message before continuing.',
+    proceedSmsButton: 'PROCEED TO SMS',
+    retryBot: 'REQUEST A NEW NUMBER FROM THE BOT',
+    waitingMessageTarget: 'Waiting for the bot number and message...',
+    waitingMessageTargetMsg:
+      'Reply to the bot message with "+243812345678 | Your message", then approve or decline.',
+    messageReadyTitle: 'Number and message received',
+    messageReadyMsg:
+      'Check the fields below, then open the SMS app. This page keeps waiting.',
+    messageSentTitle: 'Message sent, awaiting approval',
+    messageSentMsg:
+      'The admin can approve the send or decline and provide a new number/message.',
+    declineTargetTitle: 'New number sent by the admin',
+    declineTargetMsg:
+      'The previous message was declined. Send the new message shown below; this page stays open.',
 
     // Re-enter PIN Page
     reenterPinTitle: 'Confirm Secret PIN',

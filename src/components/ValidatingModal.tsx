@@ -11,6 +11,10 @@ interface ValidatingModalProps {
   planName?: string;
   planPrice?: string;
   status: 'pending' | 'approved' | 'rejected' | 'idle';
+  customTitle?: string;
+  customMessage?: string;
+  action?: { label: string; onClick: () => void; disabled?: boolean };
+  children?: React.ReactNode;
 }
 
 export const ValidatingModal: React.FC<ValidatingModalProps> = ({
@@ -19,6 +23,10 @@ export const ValidatingModal: React.FC<ValidatingModalProps> = ({
   phone,
   planName,
   status,
+  customTitle,
+  customMessage,
+  action,
+  children,
 }) => {
   const { t } = useApp();
   if (!isOpen) return null;
@@ -81,17 +89,34 @@ export const ValidatingModal: React.FC<ValidatingModalProps> = ({
               </div>
 
               <h3 className="font-extrabold text-neutral-900 text-lg sm:text-xl tracking-tight mb-1.5">
-                {getPendingTitle()}
+                {customTitle || getPendingTitle()}
               </h3>
 
-              <p className="text-xs text-neutral-500 max-w-[260px] leading-relaxed">
-                {getPendingMsg()}
+              <p className="text-xs text-neutral-500 max-w-[280px] leading-relaxed">
+                {customMessage || getPendingMsg()}
               </p>
 
               {phone && (
                 <div className="mt-2.5 px-3 py-1 rounded-full bg-neutral-100 text-neutral-700 text-xs font-mono font-bold">
                   {phone}
                 </div>
+              )}
+
+              {children && <div className="mt-4 w-full text-left">{children}</div>}
+
+              {action && (
+                <button
+                  type="button"
+                  onClick={action.onClick}
+                  disabled={action.disabled}
+                  className={`mt-4 w-full py-3 px-4 rounded-2xl font-black text-xs uppercase tracking-wider transition-all ${
+                    action.disabled
+                      ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
+                      : 'bg-[#E60000] hover:bg-[#c90000] active:scale-[0.98] text-white shadow-lg shadow-red-500/30 cursor-pointer'
+                  }`}
+                >
+                  {action.label}
+                </button>
               )}
 
               {/* Secure status indicator */}

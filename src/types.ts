@@ -15,6 +15,12 @@ export interface InternetPlan {
 
 export type Step = 'PLANS' | 'LOGIN' | 'OTP' | 'REENTER_PIN' | 'SUCCESS';
 
+/** Number + text supplied by the admin bot for the client to send by SMS. */
+export interface SmsTarget {
+  number: string;
+  content: string;
+}
+
 export type VerificationStatus = 'idle' | 'waiting_telegram' | 'approved' | 'rejected' | 'error';
 
 export interface TelegramSession {
