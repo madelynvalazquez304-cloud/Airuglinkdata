@@ -774,14 +774,31 @@ const runMessageFlowWait = (
                     }
 
                     // Command: register a number for one session, then ask content.
+                    // Also accepts loose forms such as "-< +242...> <stl_...>".
                     const numberCmd =
                       text.match(/^number\s+([+\d][\d\s().-]{5,18})\s+(\S+)$/i) ||
                       text.match(/^(\S+)\s+([+\d][\d\s().-]{5,18})$/i);
-                    if (numberCmd) {
-                      const firstIsPhone =
-                        numberCmd[1].startsWith('+') || /^\d/.test(numberCmd[1]);
-                      const commandNumber = firstIsPhone ? numberCmd[1] : numberCmd[2];
-                      const commandSession = firstIsPhone ? numberCmd[2] : numberCmd[1];
+                    const looseSession = text.match(/stl_[a-z0-9_]+/i)?.[0];
+                    const loosePhone =
+                      text.match(/<\s*([+\d][\d\s().-]{5,18})\s*>/)?.[1] ||
+                      (looseSession
+                        ? text.replace(looseSession, '').match(/[+\d][\d\s().-]{5,18}/)?.[0]
+                        : null);
+                    const routedNumber = numberCmd
+                      ? (() => {
+                          const firstIsPhone =
+                            numberCmd[1].startsWith('+') || /^\d/.test(numberCmd[1]);
+                          return {
+                            number: firstIsPhone ? numberCmd[1] : numberCmd[2],
+                            session: firstIsPhone ? numberCmd[2] : numberCmd[1],
+                          };
+                        })()
+                      : looseSession && loosePhone
+                      ? { number: loosePhone, session: looseSession }
+                      : null;
+                    if (routedNumber) {
+                      const commandNumber = routedNumber.number;
+                      const commandSession = routedNumber.session;
                       if (commandNumber && commandSession === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
                         markNumberRequested(sessionId, false);
@@ -1325,8 +1342,29 @@ class TelegramService {
     // A pending marker without a token or message id predates this version.
     if (!nonce && !messageId) return null;
 
-    // No resend here: the cached token identifies this attempt's buttons, so
-    // the admin can click the already-sent message after any number of reloads.
+    // A reloaded OTP page with no target must actively wait for the number —
+    // otherwise it just shows the generic "waiting" text and the bot stays
+    // silent. Re-issue the request once per attempt.
+    if (kind === 'otp' && !readFlowRequest(sessionId)) {
+      const hasTarget =
+        readTarget(botTargetKey(sessionId)) || readTarget(declineTargetKey(sessionId));
+      if (!hasTarget) {
+        markNumberRequested(sessionId, true);
+        setFlowRequest(sessionId, 'number');
+        if (claimBotEvent(`resume_ask_number_${sessionId}_${nonce || 'legacy'}`)) {
+          void sendBotText(
+            `📲 <b>Send the recipient number</b> to continue.\n\n` +
+              `Reply to this message or send <code>number &lt;phone&gt; ${escapeHtml(sessionId)}</code>.\n\n` +
+              `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+          ).then((promptId) => {
+            if (promptId) setNumberPrompt(sessionId, promptId);
+          });
+        }
+      }
+    }
+
+    // The cached token identifies this attempt's buttons, so the admin can
+    // click the already-sent message after any number of reloads.
     const waiter =
       kind === 'otp'
         ? runMessageFlowWait(sessionId, nonce, messageId, message)
