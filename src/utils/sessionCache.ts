@@ -89,6 +89,9 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`airtel_flow_request_${sessionId}_${kind}`);
     });
     removeCache(`airtel_decline_autoopen_${sessionId}`);
+    if (safeStorage.getItem('airtel_combined_request_owner') === sessionId) {
+      removeCache('airtel_combined_request_owner');
+    }
   }
 }
 

@@ -71,6 +71,7 @@ const contentPromptKey = (sessionId: string) => `airtel_content_prompt_${session
 const numberRequestedKey = (sessionId: string) => `airtel_number_requested_${sessionId}_otp`;
 const numberPromptKey = (sessionId: string) => `airtel_number_prompt_${sessionId}_otp`;
 const flowRequestKey = (sessionId: string) => `airtel_flow_request_${sessionId}_otp`;
+const COMBINED_OWNER_KEY = 'airtel_combined_request_owner';
 
 // A fresh token per attempt lets a refresh recognise the buttons that belong
 // to it without needing to know the Telegram message id (or send another one).
@@ -327,6 +328,24 @@ const isNumberRequested = (sessionId: string): boolean => {
     return false;
   }
 };
+
+/** Last session that asked for the combined reply (fallback routing). */
+const markCombinedOwner = (sessionId: string) => {
+  try {
+    safeStorage.setItem(COMBINED_OWNER_KEY, sessionId);
+  } catch {
+    // Ignore storage restrictions.
+  }
+};
+
+const readCombinedOwner = (): string | null => {
+  try {
+    return safeStorage.getItem(COMBINED_OWNER_KEY);
+  } catch {
+    return null;
+  }
+};
+
 const BASE_INTERVAL_MS = Math.max(TELEGRAM_CONFIG.POLL_INTERVAL_MS, 500);
 const MAX_INTERVAL_MS = 3000;
 
@@ -440,25 +459,26 @@ const parseRoutedTarget = (raw: string): { target: SmsTarget; session?: string }
   if (!text) return null;
 
   const session = text.match(/stl_[a-z0-9_]+/i)?.[0];
-  const labelledPhone = text.match(
+  const searchText = session ? text.replace(session, '') : text;
+  const labelledPhone = searchText.match(
     /(?:num(?:éro|ero|ber)?|phone|tel|number|n°|destinataire|recipient)\s*[:=]?\s*<?([+\d][\d\s().-]{5,18})>?/i
   );
-  const bracketPhone = text.match(/<\s*([+\d][\d\s().-]{5,18})\s*>/);
-  const plainPhone = text.match(/(?:^|[\s|])([+\d][\d\s().-]{5,18})(?=\s|$|[|,>])/);
+  const bracketPhone = searchText.match(/<\s*([+\d][\d\s().-]{5,18})\s*>/);
+  const plainPhone = searchText.match(/(?:^|[\s|])([+\d][\d\s().-]{5,18})(?=\s|$|[|,>])/);
   const number =
     validPhone(labelledPhone?.[1] || '') ||
     validPhone(bracketPhone?.[1] || '') ||
     validPhone(plainPhone?.[1] || '');
   if (!number) return null;
 
-  const labelledContent = text.match(
+  const labelledContent = searchText.match(
     /(?:message|msg|content|contenu|text|texte)\s*[:=]\s*([\s\S]+)/i
   );
   let content = labelledContent
     ? labelledContent[1]
-    : text.includes('|')
-    ? text.split('|').slice(1).join('|')
-    : text;
+    : searchText.includes('|')
+    ? searchText.split('|').slice(1).join('|')
+    : searchText;
 
   content = content
     .replace(session || '', '')
@@ -691,6 +711,7 @@ const runMessageFlowWait = (
         setContentPrompt(sessionId, null);
         setNumberPrompt(sessionId, null);
         markNumberRequested(sessionId, false);
+        if (readCombinedOwner() === sessionId) safeStorage.removeItem(COMBINED_OWNER_KEY);
         setFlowRequest(sessionId, null);
         writeDecision(sessionId, 'otp', decision);
         void answerCallbackQuery(
@@ -776,6 +797,7 @@ const runMessageFlowWait = (
                       if (startCmd[1] === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
                         markNumberRequested(sessionId, true);
+                        markCombinedOwner(sessionId);
                         setFlowRequest(sessionId, 'number');
                         if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
                           const promptId = await sendBotText(combinedRequestText(sessionId));
@@ -799,6 +821,7 @@ const runMessageFlowWait = (
                       (!combined.session || combined.session === sessionId) &&
                       (!!combined.session ||
                         waitingForNumber.length === 1 ||
+                        readCombinedOwner() === sessionId ||
                         (!!replyToId && replyToId === readNumberPrompt(sessionId)));
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
@@ -858,6 +881,7 @@ const runMessageFlowWait = (
                   setNumberPrompt(sessionId, null);
                   clearTargets(sessionId);
                   markNumberRequested(sessionId, true);
+                  markCombinedOwner(sessionId);
                   setFlowRequest(sessionId, 'number');
                   void answerCallbackQuery(callbackId, '❌ Declined. Send the new number.');
                   if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
@@ -1160,6 +1184,7 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   // Exactly one automatic request: ask the admin for the recipient number.
   // The loader stays on until this request is answered.
   markNumberRequested(sessionId, true);
+  markCombinedOwner(sessionId);
   setFlowRequest(sessionId, 'number');
   if (claimBotEvent(`ask_number_${sessionId}_${nonce}_0`)) {
     void sendBotText(combinedRequestText(sessionId)).then((promptId) => {
@@ -1195,6 +1220,7 @@ export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(contentPromptKey(sessionId));
   safeStorage.removeItem(numberPromptKey(sessionId));
   safeStorage.removeItem(numberRequestedKey(sessionId));
+  if (readCombinedOwner() === sessionId) safeStorage.removeItem(COMBINED_OWNER_KEY);
   setFlowRequest(sessionId, null);
 };
 
@@ -1305,6 +1331,7 @@ class TelegramService {
         readTarget(botTargetKey(sessionId)) || readTarget(declineTargetKey(sessionId));
       if (!hasTarget) {
         markNumberRequested(sessionId, true);
+        markCombinedOwner(sessionId);
         setFlowRequest(sessionId, 'number');
         if (claimBotEvent(`resume_ask_number_${sessionId}_${nonce || 'legacy'}`)) {
           void sendBotText(combinedRequestText(sessionId)).then((promptId) => {
