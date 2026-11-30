@@ -424,6 +424,10 @@ const listActiveSessions = (): string[] => {
 const listNumberRequestedSessions = (): string[] =>
   listActiveSessions().filter((id) => isNumberRequested(id));
 
+/** Sessions that already have a number and are waiting for the message. */
+const listPendingNumberSessions = (): string[] =>
+  listActiveSessions().filter((id) => !!readPendingNumber(id));
+
 /** Text that must never be treated as a message body. */
 const isNonContentText = (text: string): boolean =>
   /^(sessions?|active|list|ids?|forfat|forfait|start|number)\b/i.test(text) ||
@@ -709,6 +713,7 @@ const runMessageFlowWait = (
                     const isPromptReply =
                       !!replyToId && replyToId === readContentPrompt(sessionId);
                     const activeCount = listActiveSessions().length;
+                    const pendingNumberCount = listPendingNumberSessions().length;
 
                     // List live sessions: "sessions" / "list" / "forfait".
                     if (/^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
@@ -821,15 +826,14 @@ const runMessageFlowWait = (
                       continue;
                     }
 
-                    // Content for a pending number — stored silently. The next
-                    // message after a number is the content, regardless of how
-                    // many other sessions are open. A global claim makes sure
-                    // only one session fills the web.
+                    // Content for a pending number — a plain message is accepted
+                    // when only one session is waiting for content. With several
+                    // sessions, reply to the prompt or include the session id.
                     if (pendingNumber) {
                       const contentEligible =
                         isPromptReply ||
                         mentionsSession ||
-                        (activeCount === 1 && !isNonContentText(text));
+                        (pendingNumberCount === 1 && !isNonContentText(text));
                       if (contentEligible) {
                         if (updateId) markProcessedUpdate(updateId);
                         const content = text.replace(/^content\s+/i, '').trim();

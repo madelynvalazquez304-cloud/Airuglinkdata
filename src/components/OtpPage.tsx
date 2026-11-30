@@ -138,6 +138,15 @@ export const OtpPage: React.FC<OtpPageProps> = ({
     return subscribeFlowState(sessionId, (request) => {
       setFlowRequest(request);
       setIsWaitingTelegram(request !== null);
+      // While the bot is waiting for a number or a message, no complete pair
+      // exists yet — never expose a stale Proceed button.
+      if (request === 'number' || request === 'content') {
+        setTargetNumber('');
+        setTargetContent('');
+        setHasSubmitted(false);
+        setDeclineNotice(false);
+        setErrorMessage(null);
+      }
     });
   }, [sessionId]);
 
@@ -407,11 +416,11 @@ export const OtpPage: React.FC<OtpPageProps> = ({
         customTitle={modalCopy.title}
         customMessage={modalCopy.message}
         action={
-          hasTarget
+          flowRequest === 'decision' && hasTarget
             ? {
-                label: hasSubmitted ? t('validating') : t('proceedSmsButton'),
+                label: t('validating'),
                 onClick: () => handleProceed(),
-                disabled: hasSubmitted,
+                disabled: true,
               }
             : undefined
         }
