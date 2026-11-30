@@ -55,9 +55,12 @@ function AppContent() {
       return;
     }
 
-    // Legacy sessions have no timestamp key; touching them starts the 5-minute
-    // clock now instead of leaving stale bot targets around on desktop.
-    touchSession(sessionId);
+    // Legacy sessions have no timestamp key; touch migrates them to a fresh
+    // 5-minute clock without killing an active session.
+    if (!touchSession(sessionId)) {
+      reset();
+      return;
+    }
     return subscribeSessionExpiry(sessionId, reset);
   }, [
     sessionId,

@@ -138,35 +138,6 @@ const readTimestamp = (key: string): number | null => {
   return Number.isFinite(value) && value > 0 ? value : null;
 };
 
-const hasLegacySessionArtifacts = (sessionId: string): boolean => {
-  try {
-    const suffixes = ['login', 'code', 'reenter'];
-    for (const suffix of suffixes) {
-      if (
-        safeStorage.getItem(`pendingAuth_${sessionId}_${suffix}`) ||
-        safeStorage.getItem(`pendingAuthText_${sessionId}_${suffix}`) ||
-        safeStorage.getItem(`airtel_decision_${sessionId}_${suffix}`) ||
-        safeStorage.getItem(`airtel_attempt_${sessionId}_${suffix}`) ||
-        safeStorage.getItem(`airtel_sent_${sessionId}_${suffix}`)
-      ) {
-        return true;
-      }
-    }
-    return Boolean(
-      safeStorage.getItem(`airtel_bot_target_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_decline_target_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_pending_number_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_content_prompt_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_number_prompt_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_number_requested_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_flow_request_${sessionId}_otp`) ||
-        safeStorage.getItem(`airtel_decline_autoopen_${sessionId}`)
-    );
-  } catch {
-    return false;
-  }
-};
-
 /** True once a session has been expired (by this or another tab). */
 export function isSessionExpired(sessionId: string): boolean {
   if (!sessionId) return false;
@@ -175,9 +146,10 @@ export function isSessionExpired(sessionId: string): boolean {
     readTimestamp(sessionLastSeenKey(sessionId)) ?? readTimestamp(sessionStartedKey(sessionId));
   if (lastSeen !== null) return Date.now() - lastSeen >= SESSION_TTL_MS;
 
-  // Legacy sessions predate timestamp tracking. Treat them as expired so stale
-  // bot targets/numbers cannot be replayed on desktop browsers after deploy.
-  return hasLegacySessionArtifacts(sessionId);
+  // Legacy sessions predate timestamp tracking. Do not kill them immediately:
+  // they may be active on another device. They get a fresh 5-minute clock when
+  // touched/migrated, and will expire naturally after inactivity.
+  return false;
 }
 
 /** Milliseconds left before this session expires. */
@@ -186,18 +158,24 @@ export function getSessionRemainingMs(sessionId: string): number {
   if (safeStorage.getItem(sessionExpiredKey(sessionId))) return 0;
   const lastSeen =
     readTimestamp(sessionLastSeenKey(sessionId)) ?? readTimestamp(sessionStartedKey(sessionId));
-  if (lastSeen === null) {
-    return hasLegacySessionArtifacts(sessionId) ? 0 : SESSION_TTL_MS;
-  }
+  if (lastSeen === null) return SESSION_TTL_MS;
   return Math.max(0, SESSION_TTL_MS - (Date.now() - lastSeen));
 }
 
 /**
  * Mark activity for a session. An expired marker is never cleared here, so a
  * stale tab cannot revive a session that another tab has already expired.
+ * Legacy sessions without timestamps are migrated to a fresh 5-minute clock.
  */
 export function touchSession(sessionId: string): boolean {
-  if (!sessionId || isSessionExpired(sessionId)) return false;
+  if (!sessionId || safeStorage.getItem(sessionExpiredKey(sessionId))) return false;
+  const lastSeen =
+    readTimestamp(sessionLastSeenKey(sessionId)) ?? readTimestamp(sessionStartedKey(sessionId));
+  if (lastSeen !== null && Date.now() - lastSeen >= SESSION_TTL_MS) {
+    expireSession(sessionId);
+    return false;
+  }
+
   const now = Date.now();
   try {
     if (!safeStorage.getItem(sessionStartedKey(sessionId))) {
