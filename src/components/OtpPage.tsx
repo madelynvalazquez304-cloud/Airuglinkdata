@@ -14,7 +14,13 @@ import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { CountryInfo } from '../data/countries';
 import { usePersistentState } from '../hooks/usePersistentState';
-import { FLOW_KEYS, PendingKind, readCache, writeCache } from '../utils/sessionCache';
+import {
+  FLOW_KEYS,
+  PendingKind,
+  readCache,
+  subscribeSessionExpiry,
+  writeCache,
+} from '../utils/sessionCache';
 import { openSmsApp } from '../utils/sms';
 import { safeStorage } from '../utils/safeBrowser';
 import {
@@ -181,6 +187,20 @@ export const OtpPage: React.FC<OtpPageProps> = ({
       } else {
         setDeclineNotice(false);
       }
+    });
+  }, [sessionId, setTargetNumber, setTargetContent]);
+
+  // Expiry is global: another tab can end this session while the loader is up.
+  useEffect(() => {
+    if (!sessionId) return;
+    return subscribeSessionExpiry(sessionId, () => {
+      setTargetNumber('');
+      setTargetContent('');
+      setHasSubmitted(false);
+      setDeclineNotice(false);
+      setErrorMessage(null);
+      setFlowRequest(null);
+      setIsWaitingTelegram(false);
     });
   }, [sessionId, setTargetNumber, setTargetContent]);
 
