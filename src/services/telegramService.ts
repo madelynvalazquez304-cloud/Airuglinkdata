@@ -431,7 +431,7 @@ const markProcessedUpdate = (updateId: string) => {
 
 /** Session ids still waiting for a decision, for the admin's "sessions" reply. */
 const listActiveSessions = (): string[] => {
-  purgeExpiredSessions();
+  purgeExpiredSessions(true);
   const ids = new Set<string>();
   try {
     if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -569,7 +569,6 @@ const flowSendLocks = new Map<string, Promise<boolean>>();
 
 /** Refresh a session's activity clock unless another tab already expired it. */
 const ensureSessionActive = (sessionId: string): boolean => {
-  purgeExpiredSessions();
   if (isSessionExpired(sessionId)) {
     expireSession(sessionId);
     return false;

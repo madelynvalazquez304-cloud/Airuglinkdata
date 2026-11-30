@@ -232,8 +232,13 @@ const extractSessionId = (key: string): string | null => {
   return match?.[1] || null;
 };
 
+let lastPurgeAt = 0;
+
 /** Remove every browser/bot artifact belonging to sessions past their TTL. */
-export function purgeExpiredSessions(): string[] {
+export function purgeExpiredSessions(force = false): string[] {
+  const now = Date.now();
+  if (!force && now - lastPurgeAt < 30_000) return [];
+  lastPurgeAt = now;
   const expired: string[] = [];
   try {
     if (typeof window === 'undefined' || !window.localStorage) return expired;
