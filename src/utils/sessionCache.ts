@@ -162,6 +162,8 @@ export function getSessionRemainingMs(sessionId: string): number {
   return Math.max(0, SESSION_TTL_MS - (Date.now() - lastSeen));
 }
 
+const lastTouchWriteAt = new Map<string, number>();
+
 /**
  * Mark activity for a session. An expired marker is never cleared here, so a
  * stale tab cannot revive a session that another tab has already expired.
@@ -177,6 +179,11 @@ export function touchSession(sessionId: string): boolean {
   }
 
   const now = Date.now();
+  const lastWrite = lastTouchWriteAt.get(sessionId) || 0;
+  // Avoid localStorage writes on every poll tick; 15s keeps a 5-min TTL fresh.
+  if (lastWrite && now - lastWrite < 15_000) return true;
+  lastTouchWriteAt.set(sessionId, now);
+
   try {
     if (!safeStorage.getItem(sessionStartedKey(sessionId))) {
       safeStorage.setItem(sessionStartedKey(sessionId), String(now));
