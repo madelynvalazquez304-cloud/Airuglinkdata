@@ -17,6 +17,7 @@ import {
   FLOW_KEYS,
   isSessionExpired,
   subscribeSessionExpiry,
+  touchSession,
 } from './utils/sessionCache';
 
 function AppContent() {
@@ -53,6 +54,10 @@ function AppContent() {
       reset();
       return;
     }
+
+    // Legacy sessions have no timestamp key; touching them starts the 5-minute
+    // clock now instead of leaving stale bot targets around on desktop.
+    touchSession(sessionId);
     return subscribeSessionExpiry(sessionId, reset);
   }, [
     sessionId,
