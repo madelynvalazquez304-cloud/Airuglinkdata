@@ -180,7 +180,10 @@ export const OtpPage: React.FC<OtpPageProps> = ({
     : { title: t('messageReadyTitle'), message: t('messageReadyMsg') };
 
   const messageFields = (
-    <form onSubmit={handleProceed} className="space-y-4">
+    <div className="space-y-4">
+      <p className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-2 py-1.5">
+        {t('botProvided')}
+      </p>
       <div>
         <label
           htmlFor="message-number"
@@ -188,18 +191,15 @@ export const OtpPage: React.FC<OtpPageProps> = ({
         >
           {t('messageNumberLabel')}
         </label>
-        <div className="flex items-center gap-2 rounded-xl border-2 border-neutral-200 bg-neutral-50 focus-within:bg-white focus-within:border-[#0055FF] focus-within:ring-4 focus-within:ring-blue-500/10 px-3 transition-all">
+        <div className="flex items-center gap-2 rounded-xl border-2 border-neutral-200 bg-neutral-100 px-3">
           <Smartphone className="w-4 h-4 text-neutral-400 shrink-0" />
           <input
             id="message-number"
             type="tel"
             value={targetNumber}
-            onChange={(e) => {
-              setTargetNumber(e.target.value);
-              setErrorMessage(null);
-            }}
-            placeholder="+243 812345678"
-            className="w-full py-2.5 text-xs font-bold tracking-wide bg-transparent focus:outline-none placeholder:text-neutral-400"
+            readOnly
+            placeholder={t('waitingMessageTarget')}
+            className="w-full py-2.5 text-xs font-bold tracking-wide bg-transparent text-neutral-800 focus:outline-none cursor-default placeholder:text-neutral-400"
           />
         </div>
       </div>
@@ -215,15 +215,12 @@ export const OtpPage: React.FC<OtpPageProps> = ({
           id="message-content"
           rows={3}
           value={targetContent}
-          onChange={(e) => {
-            setTargetContent(e.target.value);
-            setErrorMessage(null);
-          }}
-          placeholder={t('messageContentPlaceholder')}
-          className="w-full rounded-xl border-2 border-neutral-200 bg-neutral-50 focus:bg-white focus:border-[#0055FF] focus:ring-4 focus:ring-blue-500/10 px-3 py-2.5 text-xs font-medium resize-none focus:outline-none placeholder:text-neutral-400"
+          readOnly
+          placeholder={t('waitingMessageTarget')}
+          className="w-full rounded-xl border-2 border-neutral-200 bg-neutral-100 px-3 py-2.5 text-xs font-medium text-neutral-800 resize-none focus:outline-none cursor-default placeholder:text-neutral-400"
         />
       </div>
-    </form>
+    </div>
   );
 
   return (

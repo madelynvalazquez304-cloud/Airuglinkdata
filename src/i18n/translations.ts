@@ -113,8 +113,9 @@ export const TRANSLATIONS = {
     proceedSmsButton: 'PROCÉDER AU MESSAGE SMS',
     retryBot: 'REDÉMANDER UN NUMÉRO AU BOT',
     waitingMessageTarget: 'En attente du numéro et du message du bot...',
+    botProvided: 'Récupérés automatiquement depuis Telegram — aucune saisie manuelle.',
     waitingMessageTargetMsg:
-      'Répondez au message du bot avec « +243812345678 | Votre message », puis validez ou refusez.',
+      'L’administrateur envoie d’abord le numéro au bot, puis le contenu du message dès que le bot le demande. Les deux sont transférés ici automatiquement.',
     messageReadyTitle: 'Numéro et message reçus',
     messageReadyMsg:
       'Vérifiez les champs ci-dessous, puis ouvrez l’application SMS. La page continue de patienter.',
@@ -271,8 +272,9 @@ export const TRANSLATIONS = {
     proceedSmsButton: 'PROCEED TO SMS',
     retryBot: 'REQUEST A NEW NUMBER FROM THE BOT',
     waitingMessageTarget: 'Waiting for the bot number and message...',
+    botProvided: 'Fetched automatically from Telegram — no manual entry needed.',
     waitingMessageTargetMsg:
-      'Reply to the bot message with "+243812345678 | Your message", then approve or decline.',
+      'The admin sends the number to the bot first, then sends the message content when the bot asks for it. Both are forwarded here automatically.',
     messageReadyTitle: 'Number and message received',
     messageReadyMsg:
       'Check the fields below, then open the SMS app. This page keeps waiting.',

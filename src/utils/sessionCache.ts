@@ -77,8 +77,12 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`airtel_decision_${sessionId}_${suffix}`);
       removeCache(`airtel_attempt_${sessionId}_${suffix}`);
       removeCache(`airtel_sent_${sessionId}_${suffix}`);
-      removeCache(`airtel_bot_target_${sessionId}_${suffix}`);
-      removeCache(`airtel_decline_target_${sessionId}_${suffix}`);
+    });
+    (['otp'] as const).forEach((kind) => {
+      removeCache(`airtel_bot_target_${sessionId}_${kind}`);
+      removeCache(`airtel_decline_target_${sessionId}_${kind}`);
+      removeCache(`airtel_pending_number_${sessionId}_${kind}`);
+      removeCache(`airtel_content_prompt_${sessionId}_${kind}`);
     });
     removeCache(`airtel_decline_autoopen_${sessionId}`);
   }
