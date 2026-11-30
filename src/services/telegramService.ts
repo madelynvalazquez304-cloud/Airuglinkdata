@@ -431,7 +431,7 @@ const markProcessedUpdate = (updateId: string) => {
 
 /** Session ids still waiting for a decision, for the admin's "sessions" reply. */
 const listActiveSessions = (): string[] => {
-  purgeExpiredSessions(true);
+  purgeExpiredSessions();
   const ids = new Set<string>();
   try {
     if (typeof window === 'undefined' || !window.localStorage) return [];
