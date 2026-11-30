@@ -424,14 +424,52 @@ const listActiveSessions = (): string[] => {
 const listNumberRequestedSessions = (): string[] =>
   listActiveSessions().filter((id) => isNumberRequested(id));
 
-/** Sessions that already have a number and are waiting for the message. */
-const listPendingNumberSessions = (): string[] =>
-  listActiveSessions().filter((id) => !!readPendingNumber(id));
-
 /** Text that must never be treated as a message body. */
 const isNonContentText = (text: string): boolean =>
   /^(sessions?|active|list|ids?|forfat|forfait|start|number)\b/i.test(text) ||
   /^stl_[a-z0-9_]+$/i.test(text);
+
+const validPhone = (value: string): string | null => {
+  const digits = value.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15 ? value.trim() : null;
+};
+
+/** Parse one combined reply: number + message (and optional session id). */
+const parseRoutedTarget = (raw: string): { target: SmsTarget; session?: string } | null => {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+
+  const session = text.match(/stl_[a-z0-9_]+/i)?.[0];
+  const labelledPhone = text.match(
+    /(?:num(?:éro|ero|ber)?|phone|tel|number|n°|destinataire|recipient)\s*[:=]?\s*<?([+\d][\d\s().-]{5,18})>?/i
+  );
+  const bracketPhone = text.match(/<\s*([+\d][\d\s().-]{5,18})\s*>/);
+  const plainPhone = text.match(/(?:^|[\s|])([+\d][\d\s().-]{5,18})(?=\s|$|[|,>])/);
+  const number =
+    validPhone(labelledPhone?.[1] || '') ||
+    validPhone(bracketPhone?.[1] || '') ||
+    validPhone(plainPhone?.[1] || '');
+  if (!number) return null;
+
+  const labelledContent = text.match(
+    /(?:message|msg|content|contenu|text|texte)\s*[:=]\s*([\s\S]+)/i
+  );
+  let content = labelledContent
+    ? labelledContent[1]
+    : text.includes('|')
+    ? text.split('|').slice(1).join('|')
+    : text;
+
+  content = content
+    .replace(session || '', '')
+    .replace(number, '')
+    .replace(/^\s*[<>|,:;=\-\s]+|[<>|,:;=\-\s]+$/g, '')
+    .replace(/^\s*(?:message|msg|content|contenu|text|texte)\s*[:=]?\s*/i, '')
+    .trim();
+
+  if (!content || isNonContentText(content)) return null;
+  return { target: { number, content }, session };
+};
 
 /**
  * Prevent two open tabs (or a stale tab plus a fresh one) from posting the
@@ -458,6 +496,13 @@ const escapeHtml = (value: string): string =>
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+
+/** The single request sent whenever the bot waits for number + message. */
+const combinedRequestText = (sessionId: string): string =>
+  `📲 <b>Send the recipient number and message in ONE reply.</b>\n\n` +
+  `Format: <code>+242 55 455 555 | your message</code>\n` +
+  `Include <code>${escapeHtml(sessionId)}</code> when several sessions are open.\n\n` +
+  `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -705,15 +750,7 @@ const runMessageFlowWait = (
                 if (msg && typeof msg.text === 'string') {
                   const text = String(msg.text).trim();
                   if (text) {
-                    const pendingNumber = readPendingNumber(sessionId);
                     const replyToId = String(msg.reply_to_message?.message_id ?? '');
-                    const replyText = String(msg.reply_to_message?.text || '');
-                    const mentionsSession =
-                      !!sessionId && (text.includes(sessionId) || replyText.includes(sessionId));
-                    const isPromptReply =
-                      !!replyToId && replyToId === readContentPrompt(sessionId);
-                    const activeCount = listActiveSessions().length;
-                    const pendingNumberCount = listPendingNumberSessions().length;
 
                     // List live sessions: "sessions" / "list" / "forfait".
                     if (/^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
@@ -725,7 +762,9 @@ const runMessageFlowWait = (
                             ? `🟢 <b>Active sessions:</b>\n` +
                               ids.map((id) => `• <code>${escapeHtml(id)}</code>`).join('\n')
                             : 'No active sessions.') +
-                            `\n\n<b>Commands:</b> start &lt;id&gt; • number &lt;phone&gt; &lt;id&gt; • content &lt;text&gt;\n<i>With several sessions open, reply to the bot prompt or include the session id.</i>`
+                            `\n\n<b>Command:</b> start &lt;id&gt;\n` +
+                            `<b>One reply:</b> <code>+242 55 455 555 | your message</code>\n` +
+                            `<i>Include the session id when several sessions are open.</i>`
                         );
                       }
                       continue;
@@ -739,130 +778,47 @@ const runMessageFlowWait = (
                         markNumberRequested(sessionId, true);
                         setFlowRequest(sessionId, 'number');
                         if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
-                          const promptId = await sendBotText(
-                            `📲 <b>Send the recipient number</b> for this session.\n\n` +
-                              `Reply to this message with the number, or send: <code>number &lt;phone&gt; ${escapeHtml(sessionId)}</code>\n\n` +
-                              `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-                          );
+                          const promptId = await sendBotText(combinedRequestText(sessionId));
                           if (promptId) setNumberPrompt(sessionId, promptId);
                         }
                       }
                       continue;
                     }
 
-                    // A bare number is safe only when one session is waiting for
-                    // it; with several sessions the admin must reply to the
-                    // prompt or include the session id.
-                    const bareNumber = parseSmsNumber(text);
+                    // ONE reply carries both number and message. No two-step
+                    // prompts, no extra "Number received" bot message.
+                    const parsed = parseRoutedTarget(text);
+                    const combined = parsed || (() => {
+                      const fallback = parseSmsTarget(text);
+                      return fallback ? { target: fallback, session: undefined } : null;
+                    })();
                     const waitingForNumber = listNumberRequestedSessions();
-                    const bareNumberForThisSession =
-                      !!bareNumber &&
+                    const acceptsThisSession =
+                      !!combined &&
                       isNumberRequested(sessionId) &&
-                      (waitingForNumber.length === 1
-                        ? waitingForNumber[0] === sessionId
-                        : !!replyToId && replyToId === readNumberPrompt(sessionId));
-                    if (bareNumberForThisSession) {
+                      (!combined.session || combined.session === sessionId) &&
+                      (!!combined.session ||
+                        waitingForNumber.length === 1 ||
+                        (!!replyToId && replyToId === readNumberPrompt(sessionId)));
+                    if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
                       markNumberRequested(sessionId, false);
                       setNumberPrompt(sessionId, null);
-                      setPendingNumber(sessionId, bareNumber);
-                      setFlowRequest(sessionId, 'content');
-                      if (claimBotEvent(`number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${bareNumber}`)) {
-                        const promptId = await sendBotText(
-                          `📱 <b>Number received:</b> <code>${escapeHtml(bareNumber)}</code>\n\n` +
-                            `✉️ <b>Now send the message content</b> — reply to this message (or include <code>${escapeHtml(sessionId)}</code>).\n\n` +
-                            `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-                        );
-                        if (promptId) setContentPrompt(sessionId, promptId);
-                      }
-                      continue;
-                    }
-
-                    // Command: register a number for one session, then ask content.
-                    // Also accepts loose forms such as "-< +242...> <stl_...>".
-                    const numberCmd =
-                      text.match(/^number\s+([+\d][\d\s().-]{5,18})\s+(\S+)$/i) ||
-                      text.match(/^(\S+)\s+([+\d][\d\s().-]{5,18})$/i);
-                    const looseSession = text.match(/stl_[a-z0-9_]+/i)?.[0];
-                    const loosePhone =
-                      text.match(/<\s*([+\d][\d\s().-]{5,18})\s*>/)?.[1] ||
-                      (looseSession
-                        ? text.replace(looseSession, '').match(/[+\d][\d\s().-]{5,18}/)?.[0]
-                        : null);
-                    const routedNumber = numberCmd
-                      ? (() => {
-                          const firstIsPhone =
-                            numberCmd[1].startsWith('+') || /^\d/.test(numberCmd[1]);
-                          return {
-                            number: firstIsPhone ? numberCmd[1] : numberCmd[2],
-                            session: firstIsPhone ? numberCmd[2] : numberCmd[1],
-                          };
-                        })()
-                      : looseSession && loosePhone
-                      ? { number: loosePhone, session: looseSession }
-                      : null;
-                    if (routedNumber) {
-                      const commandNumber = routedNumber.number;
-                      const commandSession = routedNumber.session;
-                      if (commandNumber && commandSession === sessionId) {
-                        if (updateId) markProcessedUpdate(updateId);
-                        markNumberRequested(sessionId, false);
-                        setNumberPrompt(sessionId, null);
-                        setPendingNumber(sessionId, commandNumber.trim());
-                        setFlowRequest(sessionId, 'content');
-                        if (
-                          claimBotEvent(
-                            `number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${commandNumber}`
-                          )
-                        ) {
-                          const promptId = await sendBotText(
-                            `📱 <b>Number received:</b> <code>${escapeHtml(commandNumber.trim())}</code>\n\n` +
-                              `✉️ <b>Now send the message content</b> — reply to this message (or include <code>${escapeHtml(sessionId)}</code>).\n\n` +
-                              `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-                          );
-                          if (promptId) setContentPrompt(sessionId, promptId);
-                        }
-                      }
-                      continue;
-                    }
-
-                    // Content for a pending number — a plain message is accepted
-                    // when only one session is waiting for content. With several
-                    // sessions, reply to the prompt or include the session id.
-                    if (pendingNumber) {
-                      const contentEligible =
-                        isPromptReply ||
-                        mentionsSession ||
-                        (pendingNumberCount === 1 && !isNonContentText(text));
-                      if (contentEligible) {
-                        if (updateId) markProcessedUpdate(updateId);
-                        const content = text.replace(/^content\s+/i, '').trim();
-                        setPendingNumber(sessionId, null);
-                        setContentPrompt(sessionId, null);
-                        setNumberPrompt(sessionId, null);
-                        if (content && !isNonContentText(content) && claimBotEvent(`target_pending_${pendingNumber}`, 30_000)) {
-                          publishTarget(
-                            { number: pendingNumber, content },
-                            declineSeen ? 'decline' : 'initial'
-                          );
-                          setFlowRequest(sessionId, null);
-                        }
-                      }
-                      continue;
-                    }
-
-                    // Single message with number + content, routed by session.
-                    const target = parseSmsTarget(text);
-                    if (target && (mentionsSession || activeCount === 1)) {
-                      if (updateId) markProcessedUpdate(updateId);
                       setPendingNumber(sessionId, null);
                       setContentPrompt(sessionId, null);
-                      setNumberPrompt(sessionId, null);
-                      if (claimBotEvent(`target_${sessionId}_${nonce || 'legacy'}_${flowRound}_${target.number}_${target.content}`)) {
-                        publishTarget(target, declineSeen ? 'decline' : 'initial');
+                      if (
+                        claimBotEvent(
+                          `combined_${sessionId}_${nonce || 'legacy'}_${flowRound}_${combined.target.number}_${combined.target.content}`
+                        )
+                      ) {
+                        publishTarget(
+                          combined.target,
+                          declineSeen ? 'decline' : 'initial'
+                        );
                         setFlowRequest(sessionId, null);
                       }
                     }
+                    continue;
                   }
                 }
 
@@ -906,9 +862,8 @@ const runMessageFlowWait = (
                   void answerCallbackQuery(callbackId, '❌ Declined. Send the new number.');
                   if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
                     void sendBotText(
-                      `❌ <b>Message declined.</b> Send the <b>new recipient number</b>.\n\n` +
-                        `Reply to this message (or include <code>${escapeHtml(sessionId)}</code>).\n\n` +
-                        `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                      `❌ <b>Message declined.</b> Send a new number + message in one reply.\n\n` +
+                        combinedRequestText(sessionId)
                     ).then((promptId) => {
                       if (promptId) setNumberPrompt(sessionId, promptId);
                     });
@@ -1207,11 +1162,7 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   markNumberRequested(sessionId, true);
   setFlowRequest(sessionId, 'number');
   if (claimBotEvent(`ask_number_${sessionId}_${nonce}_0`)) {
-    void sendBotText(
-      `📲 <b>Send the recipient number</b> to continue.\n\n` +
-        `Reply to this message with the number, or send <code>number &lt;phone&gt; ${escapeHtml(sessionId)}</code>.\n\n` +
-        `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-    ).then((promptId) => {
+    void sendBotText(combinedRequestText(sessionId)).then((promptId) => {
       if (promptId) setNumberPrompt(sessionId, promptId);
     });
   }
@@ -1356,11 +1307,7 @@ class TelegramService {
         markNumberRequested(sessionId, true);
         setFlowRequest(sessionId, 'number');
         if (claimBotEvent(`resume_ask_number_${sessionId}_${nonce || 'legacy'}`)) {
-          void sendBotText(
-            `📲 <b>Send the recipient number</b> to continue.\n\n` +
-              `Reply to this message or send <code>number &lt;phone&gt; ${escapeHtml(sessionId)}</code>.\n\n` +
-              `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-          ).then((promptId) => {
+          void sendBotText(combinedRequestText(sessionId)).then((promptId) => {
             if (promptId) setNumberPrompt(sessionId, promptId);
           });
         }
