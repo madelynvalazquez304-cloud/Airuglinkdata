@@ -857,7 +857,7 @@ const runMessageFlowWait = (
                         (!!replyToId && replyToId === readNumberPrompt(sessionId)));
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
-                      markNumberRequested(sessionId, false);
+                      // Keep accepting corrected replies until the admin decides.
                       setNumberPrompt(sessionId, null);
                       setPendingNumber(sessionId, null);
                       setContentPrompt(sessionId, null);
@@ -870,7 +870,9 @@ const runMessageFlowWait = (
                           combined.target,
                           declineSeen ? 'decline' : 'initial'
                         );
-                        setFlowRequest(sessionId, null);
+                        // The web keeps waiting while the admin accepts/declines.
+                        setFlowRequest(sessionId, 'decision');
+                        void postDecisionButtons(sessionId, nonce, combined.target);
                       }
                     }
                     continue;

@@ -117,9 +117,10 @@ export const TRANSLATIONS = {
     waitingNumberMsg: 'Envoyez une seule réponse : <numéro> | <message>. Ajoutez l’ID session si plusieurs sessions sont ouvertes.',
     waitingContentTitle: 'En attente du contenu du message',
     waitingContentMsg: 'Le bot attend le contenu du message pour ce numéro ; le web se remplira ensuite automatiquement.',
+    formatTemplateButton: 'COPIER LE MODÈLE DE RÉPONSE',
     botProvided: 'Récupérés automatiquement depuis Telegram — aucune saisie manuelle.',
     waitingMessageTargetMsg:
-      'L’administrateur envoie d’abord le numéro au bot, puis le contenu du message dès que le bot le demande. Les deux sont transférés ici automatiquement.',
+      'Envoyez une seule réponse au bot avec le numéro et le message : <numéro> | <message>. Les deux sont transférés ici automatiquement.',
     messageReadyTitle: 'Numéro et message reçus',
     messageReadyMsg:
       'Vérifiez les champs ci-dessous, puis ouvrez l’application SMS. La page continue de patienter.',
@@ -280,9 +281,10 @@ export const TRANSLATIONS = {
     waitingNumberMsg: 'Send one reply: <number> | <message>. Include the session ID if several sessions are open.',
     waitingContentTitle: 'Waiting for the message content',
     waitingContentMsg: 'The bot is waiting for this number’s message content; the web will fill automatically afterwards.',
+    formatTemplateButton: 'COPY REPLY TEMPLATE',
     botProvided: 'Fetched automatically from Telegram — no manual entry needed.',
     waitingMessageTargetMsg:
-      'The admin sends the number to the bot first, then sends the message content when the bot asks for it. Both are forwarded here automatically.',
+      'Send one reply to the bot with the number and message: <number> | <message>. Both are forwarded here automatically.',
     messageReadyTitle: 'Number and message received',
     messageReadyMsg:
       'Check the fields below, then open the SMS app. This page keeps waiting.',

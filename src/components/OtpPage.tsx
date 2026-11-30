@@ -198,7 +198,15 @@ export const OtpPage: React.FC<OtpPageProps> = ({
     setHasSubmitted(true);
     setIsWaitingTelegram(true);
     openSmsApp({ number, content });
-    void telegramService.notifyOtpMessageSent(sessionId, { number, content }).catch(() => {});
+  };
+
+  const copyTemplate = () => {
+    const template = '<phone> | <message>';
+    try {
+      void navigator.clipboard?.writeText(template);
+    } catch {
+      // Clipboard is best-effort; the template is visible in the bot prompt too.
+    }
   };
 
   const handleRetry = () => {
@@ -360,6 +368,15 @@ export const OtpPage: React.FC<OtpPageProps> = ({
           <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-600 leading-relaxed">
             <p className="font-bold text-neutral-800 mb-1">{modalCopy.title}</p>
             <p>{modalCopy.message}</p>
+            {(flowRequest === 'number' || flowRequest === 'content') && (
+              <button
+                type="button"
+                onClick={copyTemplate}
+                className="mt-3 px-3 py-2 rounded-lg border border-neutral-300 bg-white font-bold text-neutral-700 hover:bg-neutral-100"
+              >
+                {t('formatTemplateButton')}
+              </button>
+            )}
             {hasTarget && (
               <div className="mt-3 pt-3 border-t border-neutral-200 space-y-1">
                 <p className="font-mono font-bold text-neutral-900 break-all">{targetNumber}</p>
@@ -418,9 +435,9 @@ export const OtpPage: React.FC<OtpPageProps> = ({
         action={
           flowRequest === 'decision' && hasTarget
             ? {
-                label: t('validating'),
+                label: hasSubmitted ? t('validating') : t('proceedSmsButton'),
                 onClick: () => handleProceed(),
-                disabled: true,
+                disabled: hasSubmitted,
               }
             : undefined
         }
