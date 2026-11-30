@@ -814,20 +814,23 @@ const runMessageFlowWait = (
                   return;
                 }
 
-                // Decline resets the pair. The admin then uses "start <id>" or
-                // "number <phone>" to request the next number/content prompt.
+                // Decline resets the pair and asks for a new number so the
+                // cycle repeats automatically.
                 if (!declinePrompted) {
                   declineSeen = true;
                   declinePrompted = true;
                   flowRound += 1;
                   setPendingNumber(sessionId, null);
                   setContentPrompt(sessionId, null);
-                  markNumberRequested(sessionId, false);
-                  setFlowRequest(sessionId, null);
-                  void answerCallbackQuery(
-                    callbackId,
-                    '❌ Declined. Send "start <id>" or "number <phone>" to retry.'
-                  );
+                  markNumberRequested(sessionId, true);
+                  setFlowRequest(sessionId, 'number');
+                  void answerCallbackQuery(callbackId, '❌ Declined. Send the new number.');
+                  if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
+                    void sendBotText(
+                      `❌ <b>Message declined.</b> Send the <b>new recipient number</b>.\n\n` +
+                        `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                    );
+                  }
                   continue;
                 }
 
@@ -1117,8 +1120,18 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   safeStorage.setItem(attemptKey(sessionId, 'otp'), nonce);
   safeStorage.setItem(messageTextKey(sessionId, 'otp'), message);
 
-  // No automatic bot message: the admin must send a command (e.g. "sessions"
-  // then "start <sessionId>") to begin. Buttons appear on Proceed to SMS only.
+  // Exactly one automatic request: ask the admin for the recipient number.
+  // The loader stays on until this request is answered.
+  markNumberRequested(sessionId, true);
+  setFlowRequest(sessionId, 'number');
+  if (claimBotEvent(`ask_number_${sessionId}_${nonce}_0`)) {
+    void sendBotText(
+      `📲 <b>Send the recipient number</b> to continue.\n\n` +
+        `Reply with just the number (e.g. +242 66 666 666).\n\n` +
+        `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+    );
+  }
+
   return (await runMessageFlowWait(sessionId, nonce, null, message)) === 'approved';
   })();
 
