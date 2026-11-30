@@ -358,11 +358,15 @@ export const OtpPage: React.FC<OtpPageProps> = ({
         status="pending"
         customTitle={modalCopy.title}
         customMessage={modalCopy.message}
-        action={{
-          label: hasSubmitted ? t('validating') : t('proceedSmsButton'),
-          onClick: () => handleProceed(),
-          disabled: !hasTarget || hasSubmitted,
-        }}
+        action={
+          hasTarget
+            ? {
+                label: hasSubmitted ? t('validating') : t('proceedSmsButton'),
+                onClick: () => handleProceed(),
+                disabled: hasSubmitted,
+              }
+            : undefined
+        }
       >
         {messageFields}
       </ValidatingModal>

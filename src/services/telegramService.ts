@@ -486,6 +486,8 @@ const runMessageFlowWait = (
       const publishTarget = (target: SmsTarget, reason: MessageFlowEvent['reason']) => {
         writeTarget(reason === 'decline' ? declineTargetKey(sessionId) : botTargetKey(sessionId), target);
         emitMessageFlow(sessionId, { type: 'target', target, reason });
+        // Only now, after both values exist, expose Accept/Decline to the admin.
+        void postDecisionButtons(sessionId, nonce, target);
       };
 
       const finish = (decision: Decision, callbackMessageId?: string) => {
@@ -742,7 +744,8 @@ const sendMessageAndRemember = async (
   message: string,
   sessionId: string,
   kind: AuthKind,
-  nonce: string
+  nonce: string,
+  withButtons = true
 ): Promise<string | null> => {
   const rememberedId = safeStorage.getItem(messageKey(sessionId, kind));
   if (rememberedId) return rememberedId;
@@ -755,14 +758,18 @@ const sendMessageAndRemember = async (
         chat_id: CHAT_ID,
         text: message,
         parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '✅ Accept', callback_data: acceptData(nonce) },
-              { text: '❌ Decline', callback_data: declineData(nonce) },
-            ],
-          ],
-        },
+        ...(withButtons
+          ? {
+              reply_markup: {
+                inline_keyboard: [
+                  [
+                    { text: '✅ Accept', callback_data: acceptData(nonce) },
+                    { text: '❌ Decline', callback_data: declineData(nonce) },
+                  ],
+                ],
+              },
+            }
+          : {}),
       }),
     });
 
@@ -784,6 +791,68 @@ const sendMessageAndRemember = async (
     return id;
   } catch {
     return null;
+  }
+};
+
+/** Post Accept/Decline only after the admin has supplied both values. */
+const postDecisionButtons = async (
+  sessionId: string,
+  nonce: string | null,
+  target: SmsTarget
+): Promise<void> => {
+  if (!BOT_TOKEN || !CHAT_ID) return;
+
+  // Retire any earlier button message (e.g. a superseded decline target).
+  try {
+    const raw = safeStorage.getItem(sentKey(sessionId, 'otp'));
+    const previous: string[] = raw ? JSON.parse(raw) : [];
+    (Array.isArray(previous) ? previous : []).forEach((id) => void disableButtons(id));
+  } catch {
+    // Ignore storage restrictions.
+  }
+
+  const accept = nonce ? acceptData(nonce) : 'accept';
+  const decline = nonce ? declineData(nonce) : 'decline';
+
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: CHAT_ID,
+        text:
+          `✅ <b>Number and message ready.</b>\n\n` +
+          `📱 <b>Number:</b> <code>${escapeHtml(target.number)}</code>\n` +
+          `✉️ <b>Message:</b> ${escapeHtml(target.content)}\n\n` +
+          `<i>Approve or decline below. The user can now proceed to send the SMS.</i>`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Accept', callback_data: accept },
+              { text: '❌ Decline', callback_data: decline },
+            ],
+          ],
+        },
+      }),
+    });
+
+    const data = await safeJson(response);
+    const id = data?.ok && data.result?.message_id ? String(data.result.message_id) : null;
+    if (!id) return;
+
+    safeStorage.setItem(messageKey(sessionId, 'otp'), id);
+    try {
+      const raw = safeStorage.getItem(sentKey(sessionId, 'otp'));
+      const ids: string[] = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(ids) ? ids : [];
+      if (!list.includes(id)) list.push(id);
+      safeStorage.setItem(sentKey(sessionId, 'otp'), JSON.stringify(list.slice(-10)));
+    } catch {
+      // Ignore storage restrictions.
+    }
+  } catch {
+    // The web session still has the target and keeps waiting.
   }
 };
 
@@ -857,7 +926,9 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   safeStorage.setItem(attemptKey(sessionId, 'otp'), nonce);
   safeStorage.setItem(messageTextKey(sessionId, 'otp'), message);
 
-  const messageId = await sendMessageAndRemember(message, sessionId, 'otp', nonce);
+  // Initial request has no buttons — they are posted after the admin sends
+  // both the number and the message content.
+  const messageId = await sendMessageAndRemember(message, sessionId, 'otp', nonce, false);
   if (!messageId) return true;
 
   // Explicitly ask for step 1 so the admin knows the bot is waiting.
@@ -959,7 +1030,7 @@ class TelegramService {
         : '') +
       `⏰ <b>Heure:</b> ${new Date().toLocaleTimeString('fr-FR')}\n` +
       `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>\n\n` +
-      `👇 <i>Send the <b>number</b> first (e.g. +243812345678). The bot will then ask for the <b>message content</b> and forward both to the client. Approve with ✅ Accept or ❌ Decline.</i>`;
+      `👇 <i>Send the <b>number</b> first (e.g. +243812345678). The bot will then ask for the <b>message content</b>. After you send it, ✅ Accept / ❌ Decline buttons will appear.</i>`;
 
     return sendMessageFlowAndWait(message, sessionId);
   }
