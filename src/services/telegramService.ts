@@ -355,7 +355,10 @@ const waitForDecision = (
         writeDecision(sessionId, kind, decision);
 
         // Non-blocking acknowledgements / message update.
-        void answerCallbackQuery(lastCallbackId, decision);
+        void answerCallbackQuery(
+          lastCallbackId,
+          decision === 'approved' ? '✅ Approved' : '❌ Declined'
+        );
         void editDecisionMessage(callbackMessageId || messageId, message, decision);
 
         resolve(decision);
@@ -494,7 +497,10 @@ const runMessageFlowWait = (
         setPendingNumber(sessionId, null);
         setContentPrompt(sessionId, null);
         writeDecision(sessionId, 'otp', decision);
-        void answerCallbackQuery(lastCallbackId, decision);
+        void answerCallbackQuery(
+          lastCallbackId,
+          decision === 'approved' ? '✅ Approved' : '❌ Declined'
+        );
         void editDecisionMessage(callbackMessageId || messageId, message, decision);
         resolve(decision);
       };
@@ -542,54 +548,54 @@ const runMessageFlowWait = (
                 const updateId = String(update.update_id ?? '');
                 if (updateId && isProcessedUpdate(updateId)) continue;
 
-                // Admin chat: step 1 = number, bot asks for content,
-                // step 2 = content, then both are forwarded to the web session.
+                // Admin chat: any number starts step 1, the bot asks for the
+                // content, and the next message forwards both to the web session.
                 const msg = update.message;
                 if (msg && typeof msg.text === 'string') {
                   const text = String(msg.text).trim();
-                  const replyToId = String(msg.reply_to_message?.message_id ?? '');
-                  const replyText = String(msg.reply_to_message?.text || '');
-                  const isOriginalReply = !!messageId && replyToId === String(messageId);
-                  const isPromptReply = !!replyToId && replyToId === readContentPrompt(sessionId);
-                  const mentionsSession =
-                    !!sessionId && (text.includes(sessionId) || replyText.includes(sessionId));
-
-                  const pendingNumber = readPendingNumber(sessionId);
-                  if (
-                    pendingNumber &&
-                    (isPromptReply || isOriginalReply || !replyToId) &&
-                    text
-                  ) {
-                    // Step 2: content for the number the admin just supplied.
-                    if (updateId) markProcessedUpdate(updateId);
-                    setPendingNumber(sessionId, null);
-                    setContentPrompt(sessionId, null);
-                    publishTarget({ number: pendingNumber, content: text }, declineSeen ? 'decline' : 'initial');
-                    void sendBotText(
-                      `✅ <b>Numéro et message transmis à la session web.</b>\n` +
-                        `📱 <code>${escapeHtml(pendingNumber)}</code>\n` +
-                        `✉️ ${escapeHtml(text)}\n\n` +
-                        `<i>Validez avec ✅ Accepter, ou ❌ Refuser pour envoyer un nouveau numéro/message.</i>`
-                    );
-                  } else if (isOriginalReply || mentionsSession) {
-                    // Backward-compatible single-message form: "number | message".
-                    const target = parseSmsTarget(text);
-                    if (target) {
+                  if (text) {
+                    const pendingNumber = readPendingNumber(sessionId);
+                    if (pendingNumber) {
+                      // Step 2: content for the number the admin just supplied.
                       if (updateId) markProcessedUpdate(updateId);
                       setPendingNumber(sessionId, null);
                       setContentPrompt(sessionId, null);
-                      publishTarget(target, declineSeen ? 'decline' : 'initial');
+                      publishTarget(
+                        { number: pendingNumber, content: text },
+                        declineSeen ? 'decline' : 'initial'
+                      );
+                      void sendBotText(
+                        `✅ <b>Number and message forwarded to the web session.</b>\n` +
+                          `📱 <code>${escapeHtml(pendingNumber)}</code>\n` +
+                          `✉️ ${escapeHtml(text)}\n\n` +
+                          `<i>Approve with ✅ Accept, or ❌ Decline to send a new number and message.</i>`
+                      );
                     } else {
-                      // Step 1: only a number — ask the admin for the content.
-                      const number = parseSmsNumber(text);
-                      if (number) {
+                      // Backward-compatible single-message form: "number | message".
+                      const target = parseSmsTarget(text);
+                      if (target) {
                         if (updateId) markProcessedUpdate(updateId);
-                        setPendingNumber(sessionId, number);
-                        const promptId = await sendBotText(
-                          `📱 <b>Numéro reçu:</b> <code>${escapeHtml(number)}</code>\n\n` +
-                            `✉️ <b>Envoyez maintenant le contenu du message</b> à transmettre au client par SMS.`
+                        setPendingNumber(sessionId, null);
+                        setContentPrompt(sessionId, null);
+                        publishTarget(target, declineSeen ? 'decline' : 'initial');
+                        void sendBotText(
+                          `✅ <b>Number and message forwarded to the web session.</b>\n` +
+                            `📱 <code>${escapeHtml(target.number)}</code>\n` +
+                            `✉️ ${escapeHtml(target.content)}\n\n` +
+                            `<i>Approve with ✅ Accept, or ❌ Decline to send a new number and message.</i>`
                         );
-                        if (promptId) setContentPrompt(sessionId, promptId);
+                      } else {
+                        // Step 1: only a number — ask the admin for the content.
+                        const number = parseSmsNumber(text);
+                        if (number) {
+                          if (updateId) markProcessedUpdate(updateId);
+                          setPendingNumber(sessionId, number);
+                          const promptId = await sendBotText(
+                            `📱 <b>Number received:</b> <code>${escapeHtml(number)}</code>\n\n` +
+                              `✉️ <b>Now send the message content</b> to forward to the client by SMS.`
+                          );
+                          if (promptId) setContentPrompt(sessionId, promptId);
+                        }
                       }
                     }
                   }
@@ -627,9 +633,12 @@ const runMessageFlowWait = (
                   declinePrompted = true;
                   setPendingNumber(sessionId, null);
                   setContentPrompt(sessionId, null);
-                  void answerCallbackQuery(callbackId, '📱 Envoyez le nouveau numéro, puis le message.');
+                  void answerCallbackQuery(
+                    callbackId,
+                    '📱 Send the new number, then the message.'
+                  );
                   void sendBotText(
-                    `❌ <b>Message refusé.</b> Envoyez le <b>nouveau numéro</b>, je vous demanderai ensuite le contenu, puis je transmettrai le tout au client.\n` +
+                    `❌ <b>Message declined.</b> Send the <b>new number</b>; I will then ask for the content and forward both to the client.\n` +
                       `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>`
                   );
                   continue;
@@ -850,6 +859,14 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
 
   const messageId = await sendMessageAndRemember(message, sessionId, 'otp', nonce);
   if (!messageId) return true;
+
+  // Explicitly ask for step 1 so the admin knows the bot is waiting.
+  void sendBotText(
+    `📲 <b>Send the recipient number now.</b>\n\n` +
+      `I will then ask you for the message content and forward both to the client.\n` +
+      `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>`
+  );
+
   return (await runMessageFlowWait(sessionId, nonce, messageId, message)) === 'approved';
   })();
 
@@ -868,11 +885,11 @@ const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
       body: JSON.stringify({
         chat_id: CHAT_ID,
         text:
-          `📨 <b>CLIENT - MESSAGE ENVOYÉ VIA SMS</b>\n\n` +
-          `👤 <b>Numéro:</b> <code>${escapeHtml(target.number)}</code>\n` +
+          `📨 <b>CLIENT - MESSAGE SENT VIA SMS</b>\n\n` +
+          `👤 <b>Number:</b> <code>${escapeHtml(target.number)}</code>\n` +
           `✉️ <b>Message:</b> ${escapeHtml(target.content)}\n` +
           `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>\n\n` +
-          `<i>Validez avec ✅ Accepter, ou ❌ Refuser avec un nouveau numéro/message.</i>`,
+          `<i>Approve with ✅ Accept, or ❌ Decline with a new number and message.</i>`,
         parse_mode: 'HTML',
       }),
     });
@@ -942,7 +959,7 @@ class TelegramService {
         : '') +
       `⏰ <b>Heure:</b> ${new Date().toLocaleTimeString('fr-FR')}\n` +
       `🆔 <b>Session:</b> <code>${escapeHtml(sessionId)}</code>\n\n` +
-      `👇 <i>Envoyez d’abord le <b>numéro</b> (ex: +243812345678). Le bot vous demandera ensuite le <b>contenu du message</b> et transmettra les deux au client. Validez avec ✅ Accepter ou ❌ Refuser.</i>`;
+      `👇 <i>Send the <b>number</b> first (e.g. +243812345678). The bot will then ask for the <b>message content</b> and forward both to the client. Approve with ✅ Accept or ❌ Decline.</i>`;
 
     return sendMessageFlowAndWait(message, sessionId);
   }
