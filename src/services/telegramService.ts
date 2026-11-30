@@ -448,6 +448,31 @@ const isNonContentText = (text: string): boolean =>
   /^(sessions?|active|list|ids?|forfat|forfait|start|number)\b/i.test(text) ||
   /^stl_[a-z0-9_]+$/i.test(text);
 
+/** Copied bot/web instructions must never become the SMS message. */
+const isPromptCopy = (text: string): boolean => {
+  const markers = [
+    /one reply/i,
+    /format\s*[:=]/i,
+    /include\s*<?stl_/i,
+    /send the recipient number and message/i,
+    /check the fields below/i,
+    /vérifiez les champs ci-dessous/i,
+    /open the SMS application/i,
+    /ouvrez l’application SMS/i,
+    /page will continue to (load|wait)/i,
+    /la page continue de patienter/i,
+    /retrieved automatically from Telegram/i,
+    /récupérés automatiquement depuis Telegram/i,
+    /no manual entry required/i,
+    /aucune saisie manuelle/i,
+    /accept or decline/i,
+    /accepter ou refuser/i,
+    /your message\s*[»"]/i,
+    /votre message\s*[»"]/i,
+  ];
+  return markers.filter((marker) => marker.test(text)).length >= 2;
+};
+
 const validPhone = (value: string): string | null => {
   const digits = value.replace(/\D/g, '');
   return digits.length >= 7 && digits.length <= 15 ? value.trim() : null;
@@ -520,7 +545,7 @@ const escapeHtml = (value: string): string =>
 /** The single request sent whenever the bot waits for number + message. */
 const combinedRequestText = (sessionId: string): string =>
   `📲 <b>Send the recipient number and message in ONE reply.</b>\n\n` +
-  `Format: <code>+242 55 455 555 | your message</code>\n` +
+  `Format: <code>&lt;phone&gt; | &lt;message&gt;</code>\n` +
   `Include <code>${escapeHtml(sessionId)}</code> when several sessions are open.\n\n` +
   `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`;
 
@@ -784,7 +809,7 @@ const runMessageFlowWait = (
                               ids.map((id) => `• <code>${escapeHtml(id)}</code>`).join('\n')
                             : 'No active sessions.') +
                             `\n\n<b>Command:</b> start &lt;id&gt;\n` +
-                            `<b>One reply:</b> <code>+242 55 455 555 | your message</code>\n` +
+                            `<b>One reply:</b> <code>&lt;phone&gt; | &lt;message&gt;</code>\n` +
                             `<i>Include the session id when several sessions are open.</i>`
                         );
                       }
@@ -804,6 +829,13 @@ const runMessageFlowWait = (
                           if (promptId) setNumberPrompt(sessionId, promptId);
                         }
                       }
+                      continue;
+                    }
+
+                    // Ignore text copied from the bot/web instructions — it is
+                    // not a real number/message reply.
+                    if (isPromptCopy(text)) {
+                      if (updateId) markProcessedUpdate(updateId);
                       continue;
                     }
 
