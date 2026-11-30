@@ -194,11 +194,9 @@ const setContentPrompt = (sessionId: string, messageId: string | null) => {
   }
 };
 
-export type MessageFlowEvent = {
-  type: 'target';
-  target: SmsTarget;
-  reason: 'initial' | 'decline';
-};
+export type MessageFlowEvent =
+  | { type: 'target'; target: SmsTarget; reason: 'initial' | 'decline' }
+  | { type: 'clear' };
 
 type MessageFlowListener = (event: MessageFlowEvent) => void;
 const messageFlowListeners = new Map<string, Set<MessageFlowListener>>();
@@ -239,6 +237,18 @@ const emitMessageFlow = (sessionId: string, event: MessageFlowEvent) => {
       // A broken UI listener must not stop the waiting loop.
     }
   });
+};
+
+/** Drop a submitted pair so a new number/message request starts clean. */
+const clearTargets = (sessionId: string) => {
+  try {
+    safeStorage.removeItem(botTargetKey(sessionId));
+    safeStorage.removeItem(declineTargetKey(sessionId));
+    safeStorage.removeItem(`airtel_decline_autoopen_${sessionId}`);
+  } catch {
+    // Ignore storage restrictions.
+  }
+  emitMessageFlow(sessionId, { type: 'clear' });
 };
 
 const readFlowRequest = (sessionId: string): FlowRequest => {
@@ -589,7 +599,7 @@ const runMessageFlowWait = (
       let delay = BASE_INTERVAL_MS;
       let lastCallbackId = '';
 
-      const publishTarget = (target: SmsTarget, reason: MessageFlowEvent['reason']) => {
+      const publishTarget = (target: SmsTarget, reason: 'initial' | 'decline') => {
         writeTarget(reason === 'decline' ? declineTargetKey(sessionId) : botTargetKey(sessionId), target);
         emitMessageFlow(sessionId, { type: 'target', target, reason });
         // Accept/Decline is posted when the client taps "Proceed to SMS".
@@ -822,6 +832,7 @@ const runMessageFlowWait = (
                   flowRound += 1;
                   setPendingNumber(sessionId, null);
                   setContentPrompt(sessionId, null);
+                  clearTargets(sessionId);
                   markNumberRequested(sessionId, true);
                   setFlowRequest(sessionId, 'number');
                   void answerCallbackQuery(callbackId, '❌ Declined. Send the new number.');
@@ -1109,8 +1120,7 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   safeStorage.removeItem(decisionKey(sessionId, 'otp'));
   safeStorage.removeItem(messageKey(sessionId, 'otp'));
   safeStorage.removeItem(sentKey(sessionId, 'otp'));
-  safeStorage.removeItem(botTargetKey(sessionId));
-  safeStorage.removeItem(declineTargetKey(sessionId));
+  clearTargets(sessionId);
   safeStorage.removeItem(pendingNumberKey(sessionId));
   safeStorage.removeItem(contentPromptKey(sessionId));
   safeStorage.removeItem(numberRequestedKey(sessionId));
@@ -1142,9 +1152,9 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
 
 /** Post the single Accept/Decline message when the client taps Proceed. */
 const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
+  setFlowRequest(sessionId, 'decision');
   if (!BOT_TOKEN || !CHAT_ID) return;
   const nonce = safeStorage.getItem(attemptKey(sessionId, 'otp'));
-  setFlowRequest(sessionId, 'decision');
   await postDecisionButtons(sessionId, nonce, target);
 };
 
@@ -1155,12 +1165,11 @@ export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(messageKey(sessionId, kind));
   safeStorage.removeItem(messageTextKey(sessionId, kind));
   safeStorage.removeItem(sentKey(sessionId, kind));
-  safeStorage.removeItem(botTargetKey(sessionId));
-  safeStorage.removeItem(declineTargetKey(sessionId));
+  clearTargets(sessionId);
   safeStorage.removeItem(pendingNumberKey(sessionId));
   safeStorage.removeItem(contentPromptKey(sessionId));
   safeStorage.removeItem(numberRequestedKey(sessionId));
-  safeStorage.removeItem(flowRequestKey(sessionId));
+  setFlowRequest(sessionId, null);
 };
 
 class TelegramService {

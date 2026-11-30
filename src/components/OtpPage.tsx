@@ -80,6 +80,7 @@ export const OtpPage: React.FC<OtpPageProps> = ({
       handledRef.current = true;
       clearVerification(sessionId, 'otp');
       setPendingKind(null);
+      setFlowRequest(null);
       setIsWaitingTelegram(false);
       setHasSubmitted(false);
 
@@ -134,6 +135,15 @@ export const OtpPage: React.FC<OtpPageProps> = ({
   useEffect(() => {
     if (!sessionId) return;
     return subscribeMessageFlow(sessionId, (event) => {
+      if (event.type === 'clear') {
+        setTargetNumber('');
+        setTargetContent('');
+        setHasSubmitted(false);
+        setDeclineNotice(false);
+        setErrorMessage(null);
+        safeStorage.removeItem(`airtel_decline_autoopen_${sessionId}`);
+        return;
+      }
       if (event.type !== 'target') return;
       setTargetNumber(event.target.number);
       setTargetContent(event.target.content);
@@ -339,6 +349,16 @@ export const OtpPage: React.FC<OtpPageProps> = ({
             {!isWaitingTelegram && (
               <div className="mt-4 space-y-3">
                 {messageFields}
+                {hasTarget && (
+                  <button
+                    type="button"
+                    onClick={() => handleProceed()}
+                    disabled={hasSubmitted}
+                    className="w-full py-3 rounded-xl bg-[#E60000] text-white font-black text-xs uppercase tracking-wider cursor-pointer hover:bg-[#c90000] disabled:opacity-60"
+                  >
+                    {hasSubmitted ? t('validating') : t('proceedSmsButton')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleRetry}
