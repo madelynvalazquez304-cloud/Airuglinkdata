@@ -28,6 +28,7 @@ export const FLOW_KEYS = {
   otpCountdown: 'airtel_otp_countdown',
   messageNumber: 'airtel_message_number',
   messageContent: 'airtel_message_content',
+  messageSessionId: 'airtel_message_session_id',
   reenterPin: 'airtel_form_reenter_pin',
   pendingKind: 'airtel_pending_kind',
 } as const;
@@ -83,6 +84,7 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`airtel_decline_target_${sessionId}_${kind}`);
       removeCache(`airtel_pending_number_${sessionId}_${kind}`);
       removeCache(`airtel_content_prompt_${sessionId}_${kind}`);
+      removeCache(`airtel_number_prompt_${sessionId}_${kind}`);
       removeCache(`airtel_number_requested_${sessionId}_${kind}`);
       removeCache(`airtel_flow_request_${sessionId}_${kind}`);
     });

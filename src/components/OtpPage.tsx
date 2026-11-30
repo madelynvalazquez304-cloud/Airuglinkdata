@@ -14,7 +14,7 @@ import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { CountryInfo } from '../data/countries';
 import { usePersistentState } from '../hooks/usePersistentState';
-import { FLOW_KEYS, PendingKind } from '../utils/sessionCache';
+import { FLOW_KEYS, PendingKind, readCache, writeCache } from '../utils/sessionCache';
 import { openSmsApp } from '../utils/sms';
 import { safeStorage } from '../utils/safeBrowser';
 import {
@@ -68,6 +68,17 @@ export const OtpPage: React.FC<OtpPageProps> = ({
   useEffect(() => {
     resumeActionRef.current = { onOtpSuccess, t };
   }, [onOtpSuccess, t]);
+
+  // Never let a number/message saved by another session leak into this page.
+  useEffect(() => {
+    if (!sessionId) return;
+    const owner = readCache<string>(FLOW_KEYS.messageSessionId);
+    if (owner && owner !== sessionId) {
+      setTargetNumber('');
+      setTargetContent('');
+    }
+    writeCache(FLOW_KEYS.messageSessionId, sessionId);
+  }, [sessionId, setTargetNumber, setTargetContent]);
 
   // Start (or re-attach to) the bot conversation. Nothing here unmounts the
   // page when the SMS app opens — the wait keeps running in the background.
