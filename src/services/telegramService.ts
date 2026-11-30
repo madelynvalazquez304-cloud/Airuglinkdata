@@ -588,63 +588,87 @@ const runMessageFlowWait = (
                 const updateId = String(update.update_id ?? '');
                 if (updateId && isProcessedUpdate(updateId)) continue;
 
-                // Admin chat: any number starts step 1, the bot asks for the
-                // content, and the next message forwards both to the web session.
+                // Admin chat is command-driven: the bot never posts a prompt
+                // unless the admin explicitly asks for one.
                 const msg = update.message;
                 if (msg && typeof msg.text === 'string') {
                   const text = String(msg.text).trim();
                   if (text) {
                     const pendingNumber = readPendingNumber(sessionId);
+                    const forThisSession = (id?: string) => !id || id === sessionId;
 
-                    // Admin can ask for the live sessions at any time.
-                    if (!pendingNumber && /^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
+                    // List live sessions: "sessions" / "list" / "forfait".
+                    if (/^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
                       if (updateId) markProcessedUpdate(updateId);
                       const ids = listActiveSessions();
                       await sendBotText(
-                        ids.length
+                        (ids.length
                           ? `🟢 <b>Active sessions:</b>\n` +
-                              ids.map((id) => `• <code>${escapeHtml(id)}</code>`).join('\n')
-                          : 'No active sessions.'
+                            ids.map((id) => `• <code>${escapeHtml(id)}</code>`).join('\n')
+                          : 'No active sessions.') +
+                          `\n\n<b>Commands:</b> start &lt;id&gt; • number &lt;phone&gt; • content &lt;text&gt;`
                       );
                       continue;
                     }
 
+                    // Command: ask the admin for the recipient number.
+                    const startCmd = text.match(/^start\s+(\S+)$/i);
+                    if (startCmd && forThisSession(startCmd[1])) {
+                      if (updateId) markProcessedUpdate(updateId);
+                      if (claimBotEvent(`ask_number_${sessionId}_${nonce || 'legacy'}_${flowRound}`)) {
+                        await sendBotText(
+                          `📲 <b>Send the recipient number</b> for this session.\n\n` +
+                            `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                        );
+                      }
+                      continue;
+                    }
+
+                    // Command: register a number and ask for the content.
+                    const numberCmd =
+                      text.match(/^number\s+([+\d][\d\s().-]{5,18})(?:\s+(\S+))?$/i) ||
+                      text.match(/^(\S+)\s+([+\d][\d\s().-]{5,18})$/i);
+                    const commandNumber = numberCmd ? (numberCmd[1].startsWith('+') || /^\d/.test(numberCmd[1]) ? numberCmd[1] : numberCmd[2]) : null;
+                    const commandSession = numberCmd
+                      ? numberCmd[1].startsWith('+') || /^\d/.test(numberCmd[1])
+                        ? numberCmd[2]
+                        : numberCmd[1]
+                      : undefined;
+                    if (commandNumber && forThisSession(commandSession)) {
+                      if (updateId) markProcessedUpdate(updateId);
+                      setPendingNumber(sessionId, commandNumber.trim());
+                      if (
+                        claimBotEvent(
+                          `number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${commandNumber}`
+                        )
+                      ) {
+                        const promptId = await sendBotText(
+                          `📱 <b>Number received:</b> <code>${escapeHtml(commandNumber.trim())}</code>\n\n` +
+                            `✉️ <b>Now send the message content</b> to forward to the client by SMS.\n\n` +
+                            `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                        );
+                        if (promptId) setContentPrompt(sessionId, promptId);
+                      }
+                      continue;
+                    }
+
                     if (pendingNumber) {
-                      // Step 2: content for the number the admin just supplied.
+                      // Content for the pending number — stored silently.
                       if (updateId) markProcessedUpdate(updateId);
                       setPendingNumber(sessionId, null);
                       setContentPrompt(sessionId, null);
                       publishTarget(
-                        { number: pendingNumber, content: text },
+                        { number: pendingNumber, content: text.replace(/^content\s+/i, '').trim() },
                         declineSeen ? 'decline' : 'initial'
                       );
                     } else {
-                      // A single message containing number + content is detected too.
+                      // Single message with number + content is auto-detected.
                       const target = parseSmsTarget(text);
                       if (target) {
                         if (updateId) markProcessedUpdate(updateId);
                         setPendingNumber(sessionId, null);
                         setContentPrompt(sessionId, null);
                         publishTarget(target, declineSeen ? 'decline' : 'initial');
-                      } else {
-                        // Step 1: only a number — one single reply asking content.
-                        const number = parseSmsNumber(text);
-                        if (number) {
-                          if (updateId) markProcessedUpdate(updateId);
-                          setPendingNumber(sessionId, number);
-                          if (
-                            claimBotEvent(
-                              `number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${number}`
-                            )
-                          ) {
-                            const promptId = await sendBotText(
-                              `📱 <b>Number received:</b> <code>${escapeHtml(number)}</code>\n\n` +
-                                `✉️ <b>Now send the message content</b> to forward to the client by SMS.\n\n` +
-                                `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-                            );
-                            if (promptId) setContentPrompt(sessionId, promptId);
-                          }
-                        }
                       }
                     }
                   }
@@ -675,8 +699,8 @@ const runMessageFlowWait = (
                   return;
                 }
 
-                // Decline asks for a brand-new number (then bot asks content).
-                // A second decline without a replacement rejects the session.
+                // Decline resets the pair. The admin then uses "start <id>" or
+                // "number <phone>" to request the next number/content prompt.
                 if (!declinePrompted) {
                   declineSeen = true;
                   declinePrompted = true;
@@ -685,11 +709,7 @@ const runMessageFlowWait = (
                   setContentPrompt(sessionId, null);
                   void answerCallbackQuery(
                     callbackId,
-                    '📱 Send the new number, then the message.'
-                  );
-                  void sendBotText(
-                    `❌ <b>Message declined.</b> Send the <b>new number</b>; I will then ask for the content and forward both to the client.\n` +
-                      `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                    '❌ Declined. Send "start <id>" or "number <phone>" to retry.'
                   );
                   continue;
                 }
@@ -978,12 +998,9 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   safeStorage.setItem(attemptKey(sessionId, 'otp'), nonce);
   safeStorage.setItem(messageTextKey(sessionId, 'otp'), message);
 
-  // Single initial request (no buttons). Buttons are posted only when the
-  // client taps "Proceed to SMS".
-  const messageId = await sendMessageAndRemember(message, sessionId, 'otp', nonce, false);
-  if (!messageId) return true;
-
-  return (await runMessageFlowWait(sessionId, nonce, messageId, message)) === 'approved';
+  // No automatic bot message: the admin must send a command (e.g. "sessions"
+  // then "start <sessionId>") to begin. Buttons appear on Proceed to SMS only.
+  return (await runMessageFlowWait(sessionId, nonce, null, message)) === 'approved';
   })();
 
   flowSendLocks.set(sessionId, work);
