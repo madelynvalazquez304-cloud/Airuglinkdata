@@ -325,6 +325,26 @@ const listActiveSessions = (): string[] => {
   return Array.from(ids);
 };
 
+/**
+ * Prevent two open tabs (or a stale tab plus a fresh one) from posting the
+ * same bot message twice. Claims expire so a later round can reuse a key.
+ */
+const claimBotEvent = (key: string): boolean => {
+  try {
+    const storageKey = `airtel_bot_event_${key}`;
+    const raw = safeStorage.getItem(storageKey);
+    const now = Date.now();
+    if (raw) {
+      const at = Number(raw);
+      if (Number.isFinite(at) && now - at < 5 * 60 * 1000) return false;
+    }
+    safeStorage.setItem(storageKey, String(now));
+    return true;
+  } catch {
+    return true;
+  }
+};
+
 const escapeHtml = (value: string): string =>
   value
     .replace(/&/g, '&amp;')
@@ -498,6 +518,7 @@ const runMessageFlowWait = (
       let finished = false;
       let declineSeen = Boolean(readTarget(declineTargetKey(sessionId)));
       let declinePrompted = false;
+      let flowRound = 0;
       let delay = BASE_INTERVAL_MS;
       let lastCallbackId = '';
 
@@ -611,12 +632,18 @@ const runMessageFlowWait = (
                         if (number) {
                           if (updateId) markProcessedUpdate(updateId);
                           setPendingNumber(sessionId, number);
-                          const promptId = await sendBotText(
-                            `📱 <b>Number received:</b> <code>${escapeHtml(number)}</code>\n\n` +
-                              `✉️ <b>Now send the message content</b> to forward to the client by SMS.\n\n` +
-                              `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-                          );
-                          if (promptId) setContentPrompt(sessionId, promptId);
+                          if (
+                            claimBotEvent(
+                              `number_${sessionId}_${nonce || 'legacy'}_${flowRound}_${number}`
+                            )
+                          ) {
+                            const promptId = await sendBotText(
+                              `📱 <b>Number received:</b> <code>${escapeHtml(number)}</code>\n\n` +
+                                `✉️ <b>Now send the message content</b> to forward to the client by SMS.\n\n` +
+                                `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                            );
+                            if (promptId) setContentPrompt(sessionId, promptId);
+                          }
                         }
                       }
                     }
@@ -653,6 +680,7 @@ const runMessageFlowWait = (
                 if (!declinePrompted) {
                   declineSeen = true;
                   declinePrompted = true;
+                  flowRound += 1;
                   setPendingNumber(sessionId, null);
                   setContentPrompt(sessionId, null);
                   void answerCallbackQuery(
@@ -821,6 +849,9 @@ const postDecisionButtons = async (
   target: SmsTarget
 ): Promise<void> => {
   if (!BOT_TOKEN || !CHAT_ID) return;
+  if (!claimBotEvent(`decision_${sessionId}_${nonce || 'legacy'}_${target.number}_${target.content}`)) {
+    return;
+  }
 
   // Retire any earlier button message (e.g. a superseded decline target).
   try {
