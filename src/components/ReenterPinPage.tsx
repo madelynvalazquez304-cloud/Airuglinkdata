@@ -8,7 +8,7 @@ import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { CountryInfo } from '../data/countries';
 import { usePersistentState } from '../hooks/usePersistentState';
-import { FLOW_KEYS, PendingKind, subscribeSessionExpiry } from '../utils/sessionCache';
+import { FLOW_KEYS, PendingKind } from '../utils/sessionCache';
 import {
   ShieldCheck,
   ArrowLeft,
@@ -57,15 +57,6 @@ export const ReenterPinPage: React.FC<ReenterPinPageProps> = ({
   const [isWaitingTelegram, setIsWaitingTelegram] = useState(pendingKind === 'reenter');
 
   const pinInputRefs = useRef<(HTMLInputElement | null)[]>([]);
-
-  // Another tab can expire this final validation while the modal is open.
-  useEffect(() => {
-    if (!sessionId) return;
-    return subscribeSessionExpiry(sessionId, () => {
-      setPendingKind(null);
-      setIsWaitingTelegram(false);
-    });
-  }, [sessionId, setPendingKind]);
 
   // Handle PIN input change
   const handlePinChange = (index: number, value: string) => {

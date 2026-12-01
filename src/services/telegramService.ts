@@ -1,18 +1,9 @@
 import { TELEGRAM_CONFIG, getTelegramBotToken, getTelegramChatId } from '../config/telegram';
 import { safeStorage } from '../utils/safeBrowser';
-import {
-  expireSession,
-  getSessionRemainingMs,
-  isSessionExpired,
-  purgeExpiredSessions,
-  refreshSessionFromBot,
-  subscribeSessionExpiry,
-  touchSession,
-} from '../utils/sessionCache';
 import { SmsTarget } from '../types';
 
 export type AuthKind = 'login' | 'otp' | 'reenter';
-type Decision = 'approved' | 'rejected' | 'expired';
+type Decision = 'approved' | 'rejected';
 
 export interface TelegramLoginPayload {
   sessionId: string;
@@ -432,7 +423,6 @@ const markProcessedUpdate = (updateId: string) => {
 
 /** Session ids still waiting for a decision, for the admin's "sessions" reply. */
 const listActiveSessions = (): string[] => {
-  purgeExpiredSessions();
   const ids = new Set<string>();
   try {
     if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -556,8 +546,7 @@ const escapeHtml = (value: string): string =>
 const combinedRequestText = (sessionId: string): string =>
   `📲 <b>Send the recipient number and message in ONE reply.</b>\n\n` +
   `Format: <code>&lt;phone&gt; | &lt;message&gt;</code>\n` +
-  `Reply to this message, or include <code>ID Session</code> when several sessions are open.\n` +
-  `⏳ This request expires after 5 minutes of inactivity.\n\n` +
+  `Include <code>${escapeHtml(sessionId)}</code> when several sessions are open.\n\n` +
   `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -567,15 +556,6 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const activeWaits = new Map<string, Promise<Decision>>();
 // React StrictMode (and fast remounts) must not post two bot messages for one step.
 const flowSendLocks = new Map<string, Promise<boolean>>();
-
-/** Refresh a session's activity clock unless another tab already expired it. */
-const ensureSessionActive = (sessionId: string): boolean => {
-  if (isSessionExpired(sessionId)) {
-    expireSession(sessionId);
-    return false;
-  }
-  return touchSession(sessionId);
-};
 
 /**
  * Wait for the admin's inline keyboard decision.
@@ -595,37 +575,19 @@ const waitForDecision = (
   if (existing) return existing;
 
   const pending = (async (): Promise<Decision> => {
-    if (!ensureSessionActive(sessionId)) return 'expired';
     const cachedDecision = readDecision(sessionId, kind);
     if (cachedDecision) return cachedDecision;
 
     return new Promise<Decision>((resolve) => {
       let finished = false;
       let delay = BASE_INTERVAL_MS;
-      let lastCallbackId = '';
-      let unsubscribeExpiry: (() => void) | null = null;
-
-      const onStorageChange = (event: StorageEvent) => {
-        if (event.key !== decisionKey(sessionId, kind)) return;
-        const decision = readDecision(sessionId, kind);
-        if (decision) finish(decision);
-      };
 
       const finish = (decision: Decision, callbackMessageId?: string) => {
         if (finished) return;
         finished = true;
-        unsubscribeExpiry?.();
         if (typeof window !== 'undefined' && window.removeEventListener) {
           window.removeEventListener('storage', onStorageChange);
         }
-
-        if (decision === 'expired') {
-          void editDecisionMessage(callbackMessageId || messageId, message, decision);
-          expireSession(sessionId);
-          resolve(decision);
-          return;
-        }
-
         writeDecision(sessionId, kind, decision);
 
         // Non-blocking acknowledgements / message update.
@@ -638,19 +600,13 @@ const waitForDecision = (
         resolve(decision);
       };
 
-      const waitForNextPoll = async (ms: number): Promise<boolean> => {
-        // Do not expire before the next fetch: a button clicked right at the
-        // TTL boundary must still be processed before the session is retired.
-        const remaining = getSessionRemainingMs(sessionId);
-        await sleep(Math.min(ms, Math.max(100, remaining)));
-        return !finished;
+      const onStorageChange = (event: StorageEvent) => {
+        if (event.key !== decisionKey(sessionId, kind)) return;
+        const decision = readDecision(sessionId, kind);
+        if (decision) finish(decision);
       };
 
-      unsubscribeExpiry = subscribeSessionExpiry(sessionId, () => finish('expired'));
-      if (finished) {
-        unsubscribeExpiry();
-        return;
-      }
+      let lastCallbackId = '';
 
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('storage', onStorageChange);
@@ -672,7 +628,7 @@ const waitForDecision = (
             if (response.status === 429) {
               const data = await safeJson(response);
               const retryAfter = Number(data?.parameters?.retry_after) || 2;
-              if (!(await waitForNextPoll(Math.max(retryAfter * 1000, BASE_INTERVAL_MS)))) return;
+              await sleep(Math.max(retryAfter * 1000, BASE_INTERVAL_MS));
               continue;
             }
 
@@ -696,6 +652,7 @@ const waitForDecision = (
                 const matchesAttempt =
                   !!nonce && (data === acceptData(nonce) || data === declineData(nonce));
                 const matchesLegacy =
+                  !nonce &&
                   !!messageId &&
                   callbackMessageId === messageId &&
                   (data === 'accept' || data === 'decline');
@@ -703,10 +660,6 @@ const waitForDecision = (
                 // Never consume callbacks belonging to another session/attempt.
                 if (!matchesAttempt && !matchesLegacy) continue;
 
-                if (!refreshSessionFromBot(sessionId)) {
-                  finish('expired');
-                  return;
-                }
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
                 const decision =
@@ -725,11 +678,7 @@ const waitForDecision = (
             // Transient network issue — retry with a short backoff.
           }
 
-          if (isSessionExpired(sessionId)) {
-            finish('expired');
-            return;
-          }
-          if (!(await waitForNextPoll(delay))) return;
+          await sleep(delay);
           delay = Math.min(Math.round(delay * 1.5), MAX_INTERVAL_MS);
         }
       })();
@@ -760,14 +709,8 @@ const runMessageFlowWait = (
   if (existing) return existing;
 
   const pending = (async (): Promise<Decision> => {
-    if (!ensureSessionActive(sessionId)) return 'expired';
     const cachedDecision = readDecision(sessionId, 'otp');
     if (cachedDecision) return cachedDecision;
-
-    // A reload/expiry may leave no explicit message id in the waiter; the
-    // decision message is still remembered under the OTP message key.
-    const effectiveMessageId =
-      messageId || safeStorage.getItem(messageKey(sessionId, 'otp')) || null;
 
     return new Promise<Decision>((resolve) => {
       let finished = false;
@@ -776,12 +719,32 @@ const runMessageFlowWait = (
       let flowRound = 0;
       let delay = BASE_INTERVAL_MS;
       let lastCallbackId = '';
-      let unsubscribeExpiry: (() => void) | null = null;
 
       const publishTarget = (target: SmsTarget, reason: 'initial' | 'decline') => {
         writeTarget(reason === 'decline' ? declineTargetKey(sessionId) : botTargetKey(sessionId), target);
         emitMessageFlow(sessionId, { type: 'target', target, reason });
         // Accept/Decline is posted when the client taps "Proceed to SMS".
+      };
+
+      const finish = (decision: Decision, callbackMessageId?: string) => {
+        if (finished) return;
+        finished = true;
+        if (typeof window !== 'undefined' && window.removeEventListener) {
+          window.removeEventListener('storage', onStorageChange);
+        }
+        setPendingNumber(sessionId, null);
+        setContentPrompt(sessionId, null);
+        setNumberPrompt(sessionId, null);
+        markNumberRequested(sessionId, false);
+        if (readCombinedOwner() === sessionId) safeStorage.removeItem(COMBINED_OWNER_KEY);
+        setFlowRequest(sessionId, null);
+        writeDecision(sessionId, 'otp', decision);
+        void answerCallbackQuery(
+          lastCallbackId,
+          decision === 'approved' ? '✅ Approved' : '❌ Declined'
+        );
+        void editDecisionMessage(callbackMessageId || messageId, message, decision);
+        resolve(decision);
       };
 
       const onStorageChange = (event: StorageEvent) => {
@@ -800,50 +763,6 @@ const runMessageFlowWait = (
         }
       };
 
-      const finish = (decision: Decision, callbackMessageId?: string) => {
-        if (finished) return;
-        finished = true;
-        unsubscribeExpiry?.();
-        if (typeof window !== 'undefined' && window.removeEventListener) {
-          window.removeEventListener('storage', onStorageChange);
-        }
-        setPendingNumber(sessionId, null);
-        setContentPrompt(sessionId, null);
-        setNumberPrompt(sessionId, null);
-        markNumberRequested(sessionId, false);
-        if (readCombinedOwner() === sessionId) safeStorage.removeItem(COMBINED_OWNER_KEY);
-        setFlowRequest(sessionId, null);
-
-        if (decision === 'expired') {
-          void editDecisionMessage(callbackMessageId || effectiveMessageId, message, decision);
-          expireSession(sessionId);
-          resolve(decision);
-          return;
-        }
-
-        writeDecision(sessionId, 'otp', decision);
-        void answerCallbackQuery(
-          lastCallbackId,
-          decision === 'approved' ? '✅ Approved' : '❌ Declined'
-        );
-        void editDecisionMessage(callbackMessageId || effectiveMessageId, message, decision);
-        resolve(decision);
-      };
-
-      const waitForNextPoll = async (ms: number): Promise<boolean> => {
-        // Do not expire before the next fetch: a button clicked right at the
-        // TTL boundary must still be processed before the session is retired.
-        const remaining = getSessionRemainingMs(sessionId);
-        await sleep(Math.min(ms, Math.max(100, remaining)));
-        return !finished;
-      };
-
-      unsubscribeExpiry = subscribeSessionExpiry(sessionId, () => finish('expired'));
-      if (finished) {
-        unsubscribeExpiry();
-        return;
-      }
-
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('storage', onStorageChange);
       }
@@ -858,7 +777,7 @@ const runMessageFlowWait = (
             if (response.status === 429) {
               const data = await safeJson(response);
               const retryAfter = Number(data?.parameters?.retry_after) || 2;
-              if (!(await waitForNextPoll(Math.max(retryAfter * 1000, BASE_INTERVAL_MS)))) return;
+              await sleep(Math.max(retryAfter * 1000, BASE_INTERVAL_MS));
               continue;
             }
 
@@ -882,10 +801,6 @@ const runMessageFlowWait = (
                     // List live sessions: "sessions" / "list" / "forfait".
                     if (/^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
                       if (updateId) markProcessedUpdate(updateId);
-                      if (!refreshSessionFromBot(sessionId)) {
-                        finish('expired');
-                        return;
-                      }
                       if (claimBotEvent('sessions_list', 10_000)) {
                         const ids = listActiveSessions();
                         await sendBotText(
@@ -906,10 +821,6 @@ const runMessageFlowWait = (
                     if (startCmd) {
                       if (startCmd[1] === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
-                        if (!refreshSessionFromBot(sessionId)) {
-                          finish('expired');
-                          return;
-                        }
                         markNumberRequested(sessionId, true);
                         markCombinedOwner(sessionId);
                         setFlowRequest(sessionId, 'number');
@@ -936,46 +847,18 @@ const runMessageFlowWait = (
                       return fallback ? { target: fallback, session: undefined } : null;
                     })();
                     const waitingForNumber = listNumberRequestedSessions();
-                    const explicitSession = combined?.session === sessionId;
-                    const replyToThisPrompt =
-                      !!replyToId && replyToId === readNumberPrompt(sessionId);
                     const acceptsThisSession =
-                      !!combined && isNumberRequested(sessionId) && (explicitSession || replyToThisPrompt);
-
-                    // An untargeted reply cannot be routed safely when more than
-                    // one browser/tab is polling the same chat. Never let a stale
-                    // desktop tab steal a reply meant for the phone.
-                    if (
-                      combined &&
-                      !combined.session &&
-                      !replyToId &&
+                      !!combined &&
                       isNumberRequested(sessionId) &&
-                      claimBotEvent(`need_target_${updateId || text}`, 10_000)
-                    ) {
-                      if (updateId) markProcessedUpdate(updateId);
-                      void sendBotText(
-                        `⚠️ <b>Which session?</b>\n\n` +
-                          `Reply directly to the request message, or include <code>ID Session</code> in your reply.\n\n` +
-                          (waitingForNumber.length
-                            ? `🟢 <b>Active sessions:</b>\n` +
-                              waitingForNumber
-                                .map((id) => `• <code>${escapeHtml(id)}</code>`)
-                                .join('\n') +
-                              `\n\n`
-                            : '') +
-                          `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
-                      );
-                      continue;
-                    }
-
+                      (!combined.session || combined.session === sessionId) &&
+                      (!!combined.session ||
+                        waitingForNumber.length === 1 ||
+                        readCombinedOwner() === sessionId ||
+                        (!!replyToId && replyToId === readNumberPrompt(sessionId)));
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
-                      if (!refreshSessionFromBot(sessionId)) {
-                        finish('expired');
-                        return;
-                      }
                       // Keep accepting corrected replies until the admin decides.
-                      // Keep the prompt id so a reply-to still routes correctly.
+                      setNumberPrompt(sessionId, null);
                       setPendingNumber(sessionId, null);
                       setContentPrompt(sessionId, null);
                       if (
@@ -1008,21 +891,13 @@ const runMessageFlowWait = (
                 const matchesAttempt =
                   !!nonce &&
                   (callbackData === acceptData(nonce) || callbackData === declineData(nonce));
-                const matchesLegacy =
-                  !!effectiveMessageId &&
-                  callbackMessageId === effectiveMessageId &&
-                  (callbackData === 'accept' || callbackData === 'decline');
-                if (!matchesAttempt && !matchesLegacy) continue;
+                if (!matchesAttempt) continue;
 
                 // Only acknowledge updates that belong to this session; other
                 // tabs/sessions keep their chance to consume their own buttons.
                 if (updateId) markProcessedUpdate(updateId);
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
-                if (!refreshSessionFromBot(sessionId)) {
-                  finish('expired');
-                  return;
-                }
 
                 if (callbackData === acceptData(nonce)) {
                   finish('approved', callbackMessageId);
@@ -1062,11 +937,7 @@ const runMessageFlowWait = (
             // Transient network issue — retry with a short backoff.
           }
 
-          if (isSessionExpired(sessionId)) {
-            finish('expired');
-            return;
-          }
-          if (!(await waitForNextPoll(delay))) return;
+          await sleep(delay);
           delay = Math.min(Math.round(delay * 1.5), MAX_INTERVAL_MS);
         }
       })();
@@ -1141,15 +1012,7 @@ const editDecisionMessage = async (
       body: JSON.stringify({
         chat_id: CHAT_ID,
         message_id: messageId,
-        text:
-          message +
-          `\n\n<b>[ ${
-            decision === 'approved'
-              ? '✅ APPROVED'
-              : decision === 'rejected'
-              ? '❌ DECLINED'
-              : '⏰ EXPIRED'
-          } ]</b>`,
+        text: message + `\n\n<b>[ ${decision === 'approved' ? '✅ APPROVED' : '❌ DECLINED'} ]</b>`,
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [] },
       }),
@@ -1288,7 +1151,6 @@ const sendToTelegramAndWait = async (
   sessionId: string,
   kind: AuthKind
 ): Promise<boolean> => {
-  if (!ensureSessionActive(sessionId)) return false;
   if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing no-config fallback.
 
   // Retire buttons from every message of a superseded attempt, then start fresh.
@@ -1321,7 +1183,6 @@ const sendToTelegramAndWait = async (
 
 /** Start the OTP-step message relay and wait for the admin decision. */
 const sendMessageFlowAndWait = async (message: string, sessionId: string): Promise<boolean> => {
-  if (!ensureSessionActive(sessionId)) return false;
   if (!BOT_TOKEN || !CHAT_ID) return true;
 
   const existing = flowSendLocks.get(sessionId);
@@ -1375,7 +1236,6 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
 
 /** Post the single Accept/Decline message when the client taps Proceed. */
 const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
-  if (!ensureSessionActive(sessionId)) return;
   setFlowRequest(sessionId, 'decision');
   if (!BOT_TOKEN || !CHAT_ID) return;
   const nonce = safeStorage.getItem(attemptKey(sessionId, 'otp'));
@@ -1485,7 +1345,6 @@ class TelegramService {
    * Returns null only when there is no request to re-attach to.
    */
   public async resumeVerification(sessionId: string, kind: AuthKind): Promise<boolean | null> {
-    if (!ensureSessionActive(sessionId)) return false;
     if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing fallback.
 
     const cached = readDecision(sessionId, kind);

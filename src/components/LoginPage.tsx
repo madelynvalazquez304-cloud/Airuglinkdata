@@ -8,12 +8,7 @@ import { LanguageSwitch } from './LanguageSwitch';
 import { useApp } from '../context/AppContext';
 import { validateAirtelPhone, CountryInfo, AIRTEL_COUNTRIES } from '../data/countries';
 import { usePersistentState } from '../hooks/usePersistentState';
-import {
-  createSessionId,
-  FLOW_KEYS,
-  PendingKind,
-  subscribeSessionExpiry,
-} from '../utils/sessionCache';
+import { createSessionId, FLOW_KEYS, PendingKind } from '../utils/sessionCache';
 import {
   Eye,
   EyeOff,
@@ -103,15 +98,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   useEffect(() => {
     if (!sessionId) setSessionId(createSessionId());
   }, [sessionId, setSessionId]);
-
-  // Another tab can expire this login while its approval modal is open.
-  useEffect(() => {
-    if (!sessionId) return;
-    return subscribeSessionExpiry(sessionId, () => {
-      setPendingKind(null);
-      setIsWaitingTelegram(false);
-    });
-  }, [sessionId, setPendingKind]);
 
   // Phone validation with active country's format (no restriction on starting numbers)
   const phoneValidation = validateAirtelPhone(country, phoneNumber);

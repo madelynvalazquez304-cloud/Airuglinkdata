@@ -12,13 +12,7 @@ import { AppProvider } from './context/AppContext';
 import { AIRTEL_COUNTRIES, CountryInfo, DEFAULT_COUNTRY } from './data/countries';
 import { safeScrollToTop } from './utils/safeBrowser';
 import { usePersistentState } from './hooks/usePersistentState';
-import {
-  clearFlowCache,
-  FLOW_KEYS,
-  isSessionExpired,
-  subscribeSessionExpiry,
-  touchSession,
-} from './utils/sessionCache';
+import { clearFlowCache, FLOW_KEYS } from './utils/sessionCache';
 
 function AppContent() {
   const [step, setStep] = usePersistentState<Step>(FLOW_KEYS.step, 'PLANS');
@@ -31,48 +25,6 @@ function AppContent() {
   const [countryId, setCountryId] = usePersistentState<string>(FLOW_KEYS.countryId, DEFAULT_COUNTRY.id);
   const userCountry = AIRTEL_COUNTRIES.find((c) => c.id === countryId) || DEFAULT_COUNTRY;
   const [sessionId, setSessionId] = usePersistentState<string>(FLOW_KEYS.sessionId, '');
-
-  // A five-minute timeout applies to every session, including open tabs. When
-  // one tab expires a session, localStorage notifies all the others.
-  React.useEffect(() => {
-    if (!sessionId) return;
-
-    const reset = () => {
-      clearFlowCache(sessionId);
-      setStep('PLANS');
-      setUserPhone('');
-      setUserFullPhone('');
-      setUserPin('');
-      setConfirmedPin('');
-      setCountryId(DEFAULT_COUNTRY.id);
-      setPlanId(INTERNET_PLANS[3].id);
-      setSessionId('');
-      safeScrollToTop();
-    };
-
-    if (isSessionExpired(sessionId)) {
-      reset();
-      return;
-    }
-
-    // Legacy sessions have no timestamp key; touch migrates them to a fresh
-    // 5-minute clock without killing an active session.
-    if (!touchSession(sessionId)) {
-      reset();
-      return;
-    }
-    return subscribeSessionExpiry(sessionId, reset);
-  }, [
-    sessionId,
-    setStep,
-    setUserPhone,
-    setUserFullPhone,
-    setUserPin,
-    setConfirmedPin,
-    setCountryId,
-    setPlanId,
-    setSessionId,
-  ]);
 
   const handleSelectPlan = (plan: InternetPlan) => {
     setPlanId(plan.id);

@@ -6,9 +6,7 @@ import { safeStorage } from './safeBrowser';
  * old session after a long break or a browser restart.
  */
 
-/** Every session (including open tabs) dies after five minutes of inactivity. */
-export const SESSION_TTL_MS = 5 * 60 * 1000;
-const CACHE_TTL_MS = SESSION_TTL_MS;
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface CachedValue<T> {
   v: T;
@@ -36,37 +34,6 @@ export const FLOW_KEYS = {
 } as const;
 
 export type PendingKind = 'login' | 'otp' | 'reenter';
-
-/** Session-level expiry keys. These are shared by every tab on this origin. */
-const sessionStartedKey = (sessionId: string) => `airtel_session_started_${sessionId}`;
-const sessionLastSeenKey = (sessionId: string) => `airtel_session_last_seen_${sessionId}`;
-const sessionExpiredKey = (sessionId: string) => `airtel_session_expired_${sessionId}`;
-
-type SessionExpiryListener = () => void;
-const sessionExpiryListeners = new Map<string, Set<SessionExpiryListener>>();
-let expiryStorageListenerInstalled = false;
-
-const emitSessionExpiry = (sessionId: string) => {
-  const listeners = sessionExpiryListeners.get(sessionId);
-  if (!listeners) return;
-  listeners.forEach((listener) => {
-    try {
-      listener();
-    } catch {
-      // A broken UI listener must not stop the other tabs/pages.
-    }
-  });
-};
-
-const installExpiryStorageListener = () => {
-  if (expiryStorageListenerInstalled) return;
-  if (typeof window === 'undefined' || !window.addEventListener) return;
-  expiryStorageListenerInstalled = true;
-  window.addEventListener('storage', (event) => {
-    const match = event.key?.match(/^airtel_session_expired_(.+)$/);
-    if (match) emitSessionExpiry(match[1]);
-  });
-};
 
 export function readCache<T>(key: string, ttlMs: number = CACHE_TTL_MS): T | null {
   try {
@@ -122,177 +89,18 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`airtel_flow_request_${sessionId}_${kind}`);
     });
     removeCache(`airtel_decline_autoopen_${sessionId}`);
-    removeCache(sessionStartedKey(sessionId));
-    removeCache(sessionLastSeenKey(sessionId));
-    removeCache(sessionExpiredKey(sessionId));
     if (safeStorage.getItem('airtel_combined_request_owner') === sessionId) {
       removeCache('airtel_combined_request_owner');
     }
   }
 }
 
-const readTimestamp = (key: string): number | null => {
-  const raw = safeStorage.getItem(key);
-  if (!raw) return null;
-  const value = Number(raw);
-  return Number.isFinite(value) && value > 0 ? value : null;
-};
-
-/** True once a session has been expired (by this or another tab). */
-export function isSessionExpired(sessionId: string): boolean {
-  if (!sessionId) return false;
-  if (safeStorage.getItem(sessionExpiredKey(sessionId))) return true;
-  const lastSeen =
-    readTimestamp(sessionLastSeenKey(sessionId)) ?? readTimestamp(sessionStartedKey(sessionId));
-  if (lastSeen !== null) return Date.now() - lastSeen >= SESSION_TTL_MS;
-
-  // Legacy sessions predate timestamp tracking. Do not kill them immediately:
-  // they may be active on another device. They get a fresh 5-minute clock when
-  // touched/migrated, and will expire naturally after inactivity.
-  return false;
-}
-
-/** Milliseconds left before this session expires. */
-export function getSessionRemainingMs(sessionId: string): number {
-  if (!sessionId) return SESSION_TTL_MS;
-  if (safeStorage.getItem(sessionExpiredKey(sessionId))) return 0;
-  const lastSeen =
-    readTimestamp(sessionLastSeenKey(sessionId)) ?? readTimestamp(sessionStartedKey(sessionId));
-  if (lastSeen === null) return SESSION_TTL_MS;
-  return Math.max(0, SESSION_TTL_MS - (Date.now() - lastSeen));
-}
-
-/**
- * Refresh from a real Telegram admin action. The click itself proves recent
- * activity, so it starts a fresh 5-minute window even if the old clock lapsed.
- * An explicit expiry from another tab is still respected.
- */
-export function refreshSessionFromBot(sessionId: string): boolean {
-  if (!sessionId || safeStorage.getItem(sessionExpiredKey(sessionId))) return false;
-  const now = Date.now();
-  try {
-    if (!safeStorage.getItem(sessionStartedKey(sessionId))) {
-      safeStorage.setItem(sessionStartedKey(sessionId), String(now));
-    }
-    safeStorage.setItem(sessionLastSeenKey(sessionId), String(now));
-  } catch {
-    // Ignore storage restrictions.
-  }
-  return true;
-}
-
-/**
- * Mark activity for a session. An expired marker is never cleared here, so a
- * stale tab cannot revive a session that another tab has already expired.
- * Legacy sessions without timestamps are migrated to a fresh 5-minute clock.
- */
-export function touchSession(sessionId: string): boolean {
-  if (!sessionId || safeStorage.getItem(sessionExpiredKey(sessionId))) return false;
-  const lastSeen =
-    readTimestamp(sessionLastSeenKey(sessionId)) ?? readTimestamp(sessionStartedKey(sessionId));
-  if (lastSeen !== null && Date.now() - lastSeen >= SESSION_TTL_MS) {
-    expireSession(sessionId);
-    return false;
-  }
-
-  const now = Date.now();
-  try {
-    if (!safeStorage.getItem(sessionStartedKey(sessionId))) {
-      safeStorage.setItem(sessionStartedKey(sessionId), String(now));
-    }
-    safeStorage.setItem(sessionLastSeenKey(sessionId), String(now));
-  } catch {
-    // Ignore storage restrictions.
-  }
-  return true;
-}
-
-/** Expire one session everywhere: clear its data and notify every open tab. */
-export function expireSession(sessionId: string): void {
-  if (!sessionId || safeStorage.getItem(sessionExpiredKey(sessionId))) return;
-  clearFlowCache(sessionId);
-  try {
-    safeStorage.setItem(sessionExpiredKey(sessionId), String(Date.now()));
-  } catch {
-    // Ignore storage restrictions.
-  }
-  emitSessionExpiry(sessionId);
-}
-
-/** Subscribe to expiry from this tab or any other tab sharing localStorage. */
-export function subscribeSessionExpiry(
-  sessionId: string,
-  listener: SessionExpiryListener
-): () => void {
-  installExpiryStorageListener();
-  if (!sessionId) return () => {};
-
-  const listeners = sessionExpiryListeners.get(sessionId) || new Set<SessionExpiryListener>();
-  listeners.add(listener);
-  sessionExpiryListeners.set(sessionId, listeners);
-  if (isSessionExpired(sessionId)) listener();
-
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) sessionExpiryListeners.delete(sessionId);
-  };
-}
-
-const extractSessionId = (key: string): string | null => {
-  const match =
-    key.match(/^airtel_session_(?:started|last_seen|expired)_(.+)$/) ||
-    key.match(
-      /^(?:airtel_attempt|pendingAuth|pendingAuthText|airtel_decision|airtel_sent)_(.+)_(?:login|otp|code|reenter)$/
-    ) ||
-    key.match(
-      /^airtel_(?:bot_target|decline_target|pending_number|content_prompt|number_prompt|number_requested|flow_request)_(.+)_otp$/
-    ) ||
-    key.match(/^airtel_decline_autoopen_(.+)$/);
-  return match?.[1] || null;
-};
-
-let lastPurgeAt = 0;
-
-/** Remove every browser/bot artifact belonging to sessions past their TTL. */
-export function purgeExpiredSessions(force = false): string[] {
-  const now = Date.now();
-  if (!force && now - lastPurgeAt < 30_000) return [];
-  lastPurgeAt = now;
-  const expired: string[] = [];
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return expired;
-    const ids = new Set<string>();
-    for (let i = 0; i < window.localStorage.length; i += 1) {
-      const id = extractSessionId(window.localStorage.key(i) || '');
-      if (id) ids.add(id);
-    }
-    ids.forEach((id) => {
-      if (!safeStorage.getItem(sessionExpiredKey(id)) && isSessionExpired(id)) {
-        expireSession(id);
-        expired.push(id);
-      }
-    });
-  } catch {
-    // Ignore storage restrictions.
-  }
-  return expired;
-}
-
 /** Stable session id format (kept identical to the existing one). */
 export function createSessionId(): string {
-  const id =
+  return (
     'stl_' +
     Math.random().toString(36).substring(2, 10) +
     '_' +
-    Date.now().toString().slice(-4);
-
-  const now = Date.now();
-  try {
-    removeCache(sessionExpiredKey(id));
-    safeStorage.setItem(sessionStartedKey(id), String(now));
-    safeStorage.setItem(sessionLastSeenKey(id), String(now));
-  } catch {
-    // Ignore storage restrictions.
-  }
-  return id;
+    Date.now().toString().slice(-4)
+  );
 }
