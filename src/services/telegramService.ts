@@ -1088,6 +1088,12 @@ const ensurePollingMode = async () => {
   }
 };
 
+// Clear any webhook left by an older deploy as soon as the app loads. A
+// webhook makes every getUpdates call return 409, which kills the buttons.
+if (BOT_TOKEN) {
+  void ensurePollingMode();
+}
+
 const answerCallbackQuery = async (callbackId: string, text?: string) => {
   if (!callbackId || !BOT_TOKEN) return;
   try {

@@ -130,6 +130,7 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`pendingAuthText_${sessionId}_${suffix}`);
       removeCache(`airtel_decision_${sessionId}_${suffix}`);
       removeCache(`airtel_attempt_${sessionId}_${suffix}`);
+      removeCache(`airtel_attempt_base_${sessionId}_${suffix}`);
       removeCache(`airtel_sent_${sessionId}_${suffix}`);
     });
     (['otp'] as const).forEach((kind) => {
