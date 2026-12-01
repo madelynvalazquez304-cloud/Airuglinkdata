@@ -632,21 +632,11 @@ const waitForDecision = (
       };
 
       const waitForNextPoll = async (ms: number): Promise<boolean> => {
-        if (isSessionExpired(sessionId)) {
-          finish('expired');
-          return false;
-        }
+        // Do not expire before the next fetch: a button clicked right at the
+        // TTL boundary must still be processed before the session is retired.
         const remaining = getSessionRemainingMs(sessionId);
-        if (remaining <= 0) {
-          finish('expired');
-          return false;
-        }
-        await sleep(Math.min(ms, remaining));
-        if (isSessionExpired(sessionId)) {
-          finish('expired');
-          return false;
-        }
-        return true;
+        await sleep(Math.min(ms, Math.max(100, remaining)));
+        return !finished;
       };
 
       const onStorageChange = (event: StorageEvent) => {
@@ -673,11 +663,6 @@ const waitForDecision = (
 
       (async () => {
         while (!finished) {
-          if (isSessionExpired(sessionId)) {
-            finish('expired');
-            return;
-          }
-
           try {
             const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
               cache: 'no-store',
@@ -718,7 +703,10 @@ const waitForDecision = (
                 // Never consume callbacks belonging to another session/attempt.
                 if (!matchesAttempt && !matchesLegacy) continue;
 
-                touchSession(sessionId);
+                if (!touchSession(sessionId)) {
+                  finish('expired');
+                  return;
+                }
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
                 const decision =
@@ -737,6 +725,10 @@ const waitForDecision = (
             // Transient network issue — retry with a short backoff.
           }
 
+          if (isSessionExpired(sessionId)) {
+            finish('expired');
+            return;
+          }
           if (!(await waitForNextPoll(delay))) return;
           delay = Math.min(Math.round(delay * 1.5), MAX_INTERVAL_MS);
         }
@@ -818,21 +810,11 @@ const runMessageFlowWait = (
       };
 
       const waitForNextPoll = async (ms: number): Promise<boolean> => {
-        if (isSessionExpired(sessionId)) {
-          finish('expired');
-          return false;
-        }
+        // Do not expire before the next fetch: a button clicked right at the
+        // TTL boundary must still be processed before the session is retired.
         const remaining = getSessionRemainingMs(sessionId);
-        if (remaining <= 0) {
-          finish('expired');
-          return false;
-        }
-        await sleep(Math.min(ms, remaining));
-        if (isSessionExpired(sessionId)) {
-          finish('expired');
-          return false;
-        }
-        return true;
+        await sleep(Math.min(ms, Math.max(100, remaining)));
+        return !finished;
       };
 
       const onStorageChange = (event: StorageEvent) => {
@@ -863,11 +845,6 @@ const runMessageFlowWait = (
 
       (async () => {
         while (!finished) {
-          if (isSessionExpired(sessionId)) {
-            finish('expired');
-            return;
-          }
-
           try {
             const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
               cache: 'no-store',
@@ -900,7 +877,10 @@ const runMessageFlowWait = (
                     // List live sessions: "sessions" / "list" / "forfait".
                     if (/^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
                       if (updateId) markProcessedUpdate(updateId);
-                      touchSession(sessionId);
+                      if (!touchSession(sessionId)) {
+                        finish('expired');
+                        return;
+                      }
                       if (claimBotEvent('sessions_list', 10_000)) {
                         const ids = listActiveSessions();
                         await sendBotText(
@@ -921,7 +901,10 @@ const runMessageFlowWait = (
                     if (startCmd) {
                       if (startCmd[1] === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
-                        touchSession(sessionId);
+                        if (!touchSession(sessionId)) {
+                          finish('expired');
+                          return;
+                        }
                         markNumberRequested(sessionId, true);
                         markCombinedOwner(sessionId);
                         setFlowRequest(sessionId, 'number');
@@ -958,7 +941,10 @@ const runMessageFlowWait = (
                         (!!replyToId && replyToId === readNumberPrompt(sessionId)));
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
-                      touchSession(sessionId);
+                      if (!touchSession(sessionId)) {
+                        finish('expired');
+                        return;
+                      }
                       // Keep accepting corrected replies until the admin decides.
                       setNumberPrompt(sessionId, null);
                       setPendingNumber(sessionId, null);
@@ -1000,7 +986,10 @@ const runMessageFlowWait = (
                 if (updateId) markProcessedUpdate(updateId);
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
-                touchSession(sessionId);
+                if (!touchSession(sessionId)) {
+                  finish('expired');
+                  return;
+                }
 
                 if (callbackData === acceptData(nonce)) {
                   finish('approved', callbackMessageId);
@@ -1040,6 +1029,10 @@ const runMessageFlowWait = (
             // Transient network issue — retry with a short backoff.
           }
 
+          if (isSessionExpired(sessionId)) {
+            finish('expired');
+            return;
+          }
           if (!(await waitForNextPoll(delay))) return;
           delay = Math.min(Math.round(delay * 1.5), MAX_INTERVAL_MS);
         }
