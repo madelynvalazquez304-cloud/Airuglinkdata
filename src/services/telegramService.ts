@@ -556,7 +556,7 @@ const escapeHtml = (value: string): string =>
 const combinedRequestText = (sessionId: string): string =>
   `📲 <b>Send the recipient number and message in ONE reply.</b>\n\n` +
   `Format: <code>&lt;phone&gt; | &lt;message&gt;</code>\n` +
-  `Include <code>${escapeHtml(sessionId)}</code> when several sessions are open.\n` +
+  `Reply to this message, or include <code>ID Session</code> when several sessions are open.\n` +
   `⏳ This request expires after 5 minutes of inactivity.\n\n` +
   `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`;
 
@@ -932,14 +932,38 @@ const runMessageFlowWait = (
                       return fallback ? { target: fallback, session: undefined } : null;
                     })();
                     const waitingForNumber = listNumberRequestedSessions();
+                    const explicitSession = combined?.session === sessionId;
+                    const replyToThisPrompt =
+                      !!replyToId && replyToId === readNumberPrompt(sessionId);
                     const acceptsThisSession =
-                      !!combined &&
+                      !!combined && isNumberRequested(sessionId) && (explicitSession || replyToThisPrompt);
+
+                    // An untargeted reply cannot be routed safely when more than
+                    // one browser/tab is polling the same chat. Never let a stale
+                    // desktop tab steal a reply meant for the phone.
+                    if (
+                      combined &&
+                      !combined.session &&
+                      !replyToId &&
                       isNumberRequested(sessionId) &&
-                      (!combined.session || combined.session === sessionId) &&
-                      (!!combined.session ||
-                        waitingForNumber.length === 1 ||
-                        readCombinedOwner() === sessionId ||
-                        (!!replyToId && replyToId === readNumberPrompt(sessionId)));
+                      claimBotEvent(`need_target_${updateId || text}`, 10_000)
+                    ) {
+                      if (updateId) markProcessedUpdate(updateId);
+                      void sendBotText(
+                        `⚠️ <b>Which session?</b>\n\n` +
+                          `Reply directly to the request message, or include <code>ID Session</code> in your reply.\n\n` +
+                          (waitingForNumber.length
+                            ? `🟢 <b>Active sessions:</b>\n` +
+                              waitingForNumber
+                                .map((id) => `• <code>${escapeHtml(id)}</code>`)
+                                .join('\n') +
+                              `\n\n`
+                            : '') +
+                          `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`
+                      );
+                      continue;
+                    }
+
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
                       if (!refreshSessionFromBot(sessionId)) {
@@ -947,7 +971,7 @@ const runMessageFlowWait = (
                         return;
                       }
                       // Keep accepting corrected replies until the admin decides.
-                      setNumberPrompt(sessionId, null);
+                      // Keep the prompt id so a reply-to still routes correctly.
                       setPendingNumber(sessionId, null);
                       setContentPrompt(sessionId, null);
                       if (
