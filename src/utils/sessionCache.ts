@@ -67,6 +67,41 @@ export function removeCache(key: string): void {
   }
 }
 
+const APP_CACHE_VERSION = '2026-12-01-revert-67cb77b';
+const VERSION_KEY = 'airtel_app_version';
+
+/**
+ * Broken intermediate builds could leave stale localStorage state that prevents
+ * Telegram callbacks from being processed. Bump APP_CACHE_VERSION when a reset
+ * is needed after a bad deploy.
+ */
+export function ensureCacheVersion(): void {
+  try {
+    const current = safeStorage.getItem(VERSION_KEY);
+    if (current === APP_CACHE_VERSION) return;
+
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const keys: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (
+          key &&
+          (key.startsWith('airtel_') ||
+            key.startsWith('pendingAuth') ||
+            key.startsWith('telegram_'))
+        ) {
+          keys.push(key);
+        }
+      }
+      keys.forEach((key) => window.localStorage.removeItem(key));
+    }
+
+    safeStorage.setItem(VERSION_KEY, APP_CACHE_VERSION);
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
 /** Clear the whole cached flow, including any pending Telegram decision. */
 export function clearFlowCache(sessionId?: string): void {
   Object.values(FLOW_KEYS).forEach(removeCache);
