@@ -12,12 +12,9 @@ import { AppProvider } from './context/AppContext';
 import { AIRTEL_COUNTRIES, CountryInfo, DEFAULT_COUNTRY } from './data/countries';
 import { safeScrollToTop } from './utils/safeBrowser';
 import { usePersistentState } from './hooks/usePersistentState';
-import { clearFlowCache, ensureCacheVersion, FLOW_KEYS } from './utils/sessionCache';
+import { clearFlowCache, FLOW_KEYS } from './utils/sessionCache';
 
 function AppContent() {
-  React.useEffect(() => {
-    ensureCacheVersion();
-  }, []);
   const [step, setStep] = usePersistentState<Step>(FLOW_KEYS.step, 'PLANS');
   const [planId, setPlanId] = usePersistentState<string>(FLOW_KEYS.planId, INTERNET_PLANS[3].id);
   const selectedPlan = INTERNET_PLANS.find((p) => p.id === planId) || INTERNET_PLANS[3];

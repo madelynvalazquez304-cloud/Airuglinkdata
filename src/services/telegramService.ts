@@ -618,12 +618,20 @@ const waitForDecision = (
         return;
       }
 
+      void ensurePollingMode();
       (async () => {
         while (!finished) {
           try {
             const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
               cache: 'no-store',
             });
+
+            if (response.status === 409) {
+              webhookCleared = false;
+              await ensurePollingMode();
+              await sleep(1000);
+              continue;
+            }
 
             if (response.status === 429) {
               const data = await safeJson(response);
@@ -767,12 +775,20 @@ const runMessageFlowWait = (
         window.addEventListener('storage', onStorageChange);
       }
 
+      void ensurePollingMode();
       (async () => {
         while (!finished) {
           try {
             const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
               cache: 'no-store',
             });
+
+            if (response.status === 409) {
+              webhookCleared = false;
+              await ensurePollingMode();
+              await sleep(1000);
+              continue;
+            }
 
             if (response.status === 429) {
               const data = await safeJson(response);
@@ -952,12 +968,27 @@ const runMessageFlowWait = (
   return pending;
 };
 
+let webhookCleared = false;
+
+const ensurePollingMode = async () => {
+  if (webhookCleared || !BOT_TOKEN) return;
+  webhookCleared = true;
+  try {
+    await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/deleteWebhook?drop_pending_updates=false`, {
+      cache: 'no-store',
+    });
+  } catch {
+    // Ignore; next getUpdates will report the real issue.
+  }
+};
+
 const answerCallbackQuery = async (callbackId: string, text?: string) => {
   if (!callbackId || !BOT_TOKEN) return;
   try {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
       body: JSON.stringify({ callback_query_id: callbackId, text }),
     });
   } catch {
