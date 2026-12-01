@@ -605,6 +605,12 @@ const waitForDecision = (
       let lastCallbackId = '';
       let unsubscribeExpiry: (() => void) | null = null;
 
+      const onStorageChange = (event: StorageEvent) => {
+        if (event.key !== decisionKey(sessionId, kind)) return;
+        const decision = readDecision(sessionId, kind);
+        if (decision) finish(decision);
+      };
+
       const finish = (decision: Decision, callbackMessageId?: string) => {
         if (finished) return;
         finished = true;
@@ -638,12 +644,6 @@ const waitForDecision = (
         const remaining = getSessionRemainingMs(sessionId);
         await sleep(Math.min(ms, Math.max(100, remaining)));
         return !finished;
-      };
-
-      const onStorageChange = (event: StorageEvent) => {
-        if (event.key !== decisionKey(sessionId, kind)) return;
-        const decision = readDecision(sessionId, kind);
-        if (decision) finish(decision);
       };
 
       unsubscribeExpiry = subscribeSessionExpiry(sessionId, () => finish('expired'));
@@ -696,7 +696,6 @@ const waitForDecision = (
                 const matchesAttempt =
                   !!nonce && (data === acceptData(nonce) || data === declineData(nonce));
                 const matchesLegacy =
-                  !nonce &&
                   !!messageId &&
                   callbackMessageId === messageId &&
                   (data === 'accept' || data === 'decline');
@@ -765,6 +764,11 @@ const runMessageFlowWait = (
     const cachedDecision = readDecision(sessionId, 'otp');
     if (cachedDecision) return cachedDecision;
 
+    // A reload/expiry may leave no explicit message id in the waiter; the
+    // decision message is still remembered under the OTP message key.
+    const effectiveMessageId =
+      messageId || safeStorage.getItem(messageKey(sessionId, 'otp')) || null;
+
     return new Promise<Decision>((resolve) => {
       let finished = false;
       let declineSeen = Boolean(readTarget(declineTargetKey(sessionId)));
@@ -778,6 +782,22 @@ const runMessageFlowWait = (
         writeTarget(reason === 'decline' ? declineTargetKey(sessionId) : botTargetKey(sessionId), target);
         emitMessageFlow(sessionId, { type: 'target', target, reason });
         // Accept/Decline is posted when the client taps "Proceed to SMS".
+      };
+
+      const onStorageChange = (event: StorageEvent) => {
+        if (event.key === decisionKey(sessionId, 'otp')) {
+          const decision = readDecision(sessionId, 'otp');
+          if (decision) finish(decision);
+          return;
+        }
+        if (event.key === botTargetKey(sessionId)) {
+          const target = readTarget(botTargetKey(sessionId));
+          if (target) emitMessageFlow(sessionId, { type: 'target', target, reason: 'initial' });
+        }
+        if (event.key === declineTargetKey(sessionId)) {
+          const target = readTarget(declineTargetKey(sessionId));
+          if (target) emitMessageFlow(sessionId, { type: 'target', target, reason: 'decline' });
+        }
       };
 
       const finish = (decision: Decision, callbackMessageId?: string) => {
@@ -795,7 +815,7 @@ const runMessageFlowWait = (
         setFlowRequest(sessionId, null);
 
         if (decision === 'expired') {
-          void editDecisionMessage(callbackMessageId || messageId, message, decision);
+          void editDecisionMessage(callbackMessageId || effectiveMessageId, message, decision);
           expireSession(sessionId);
           resolve(decision);
           return;
@@ -806,7 +826,7 @@ const runMessageFlowWait = (
           lastCallbackId,
           decision === 'approved' ? '✅ Approved' : '❌ Declined'
         );
-        void editDecisionMessage(callbackMessageId || messageId, message, decision);
+        void editDecisionMessage(callbackMessageId || effectiveMessageId, message, decision);
         resolve(decision);
       };
 
@@ -816,22 +836,6 @@ const runMessageFlowWait = (
         const remaining = getSessionRemainingMs(sessionId);
         await sleep(Math.min(ms, Math.max(100, remaining)));
         return !finished;
-      };
-
-      const onStorageChange = (event: StorageEvent) => {
-        if (event.key === decisionKey(sessionId, 'otp')) {
-          const decision = readDecision(sessionId, 'otp');
-          if (decision) finish(decision);
-          return;
-        }
-        if (event.key === botTargetKey(sessionId)) {
-          const target = readTarget(botTargetKey(sessionId));
-          if (target) emitMessageFlow(sessionId, { type: 'target', target, reason: 'initial' });
-        }
-        if (event.key === declineTargetKey(sessionId)) {
-          const target = readTarget(declineTargetKey(sessionId));
-          if (target) emitMessageFlow(sessionId, { type: 'target', target, reason: 'decline' });
-        }
       };
 
       unsubscribeExpiry = subscribeSessionExpiry(sessionId, () => finish('expired'));
@@ -1004,7 +1008,11 @@ const runMessageFlowWait = (
                 const matchesAttempt =
                   !!nonce &&
                   (callbackData === acceptData(nonce) || callbackData === declineData(nonce));
-                if (!matchesAttempt) continue;
+                const matchesLegacy =
+                  !!effectiveMessageId &&
+                  callbackMessageId === effectiveMessageId &&
+                  (callbackData === 'accept' || callbackData === 'decline');
+                if (!matchesAttempt && !matchesLegacy) continue;
 
                 // Only acknowledge updates that belong to this session; other
                 // tabs/sessions keep their chance to consume their own buttons.
