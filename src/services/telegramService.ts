@@ -5,6 +5,7 @@ import {
   getSessionRemainingMs,
   isSessionExpired,
   purgeExpiredSessions,
+  refreshSessionFromBot,
   subscribeSessionExpiry,
   touchSession,
 } from '../utils/sessionCache';
@@ -703,7 +704,7 @@ const waitForDecision = (
                 // Never consume callbacks belonging to another session/attempt.
                 if (!matchesAttempt && !matchesLegacy) continue;
 
-                if (!touchSession(sessionId)) {
+                if (!refreshSessionFromBot(sessionId)) {
                   finish('expired');
                   return;
                 }
@@ -877,7 +878,7 @@ const runMessageFlowWait = (
                     // List live sessions: "sessions" / "list" / "forfait".
                     if (/^(sessions?|active|list|ids?|forfat|forfait)$/i.test(text)) {
                       if (updateId) markProcessedUpdate(updateId);
-                      if (!touchSession(sessionId)) {
+                      if (!refreshSessionFromBot(sessionId)) {
                         finish('expired');
                         return;
                       }
@@ -901,7 +902,7 @@ const runMessageFlowWait = (
                     if (startCmd) {
                       if (startCmd[1] === sessionId) {
                         if (updateId) markProcessedUpdate(updateId);
-                        if (!touchSession(sessionId)) {
+                        if (!refreshSessionFromBot(sessionId)) {
                           finish('expired');
                           return;
                         }
@@ -941,7 +942,7 @@ const runMessageFlowWait = (
                         (!!replyToId && replyToId === readNumberPrompt(sessionId)));
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
-                      if (!touchSession(sessionId)) {
+                      if (!refreshSessionFromBot(sessionId)) {
                         finish('expired');
                         return;
                       }
@@ -986,7 +987,7 @@ const runMessageFlowWait = (
                 if (updateId) markProcessedUpdate(updateId);
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
-                if (!touchSession(sessionId)) {
+                if (!refreshSessionFromBot(sessionId)) {
                   finish('expired');
                   return;
                 }

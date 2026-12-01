@@ -163,6 +163,25 @@ export function getSessionRemainingMs(sessionId: string): number {
 }
 
 /**
+ * Refresh from a real Telegram admin action. The click itself proves recent
+ * activity, so it starts a fresh 5-minute window even if the old clock lapsed.
+ * An explicit expiry from another tab is still respected.
+ */
+export function refreshSessionFromBot(sessionId: string): boolean {
+  if (!sessionId || safeStorage.getItem(sessionExpiredKey(sessionId))) return false;
+  const now = Date.now();
+  try {
+    if (!safeStorage.getItem(sessionStartedKey(sessionId))) {
+      safeStorage.setItem(sessionStartedKey(sessionId), String(now));
+    }
+    safeStorage.setItem(sessionLastSeenKey(sessionId), String(now));
+  } catch {
+    // Ignore storage restrictions.
+  }
+  return true;
+}
+
+/**
  * Mark activity for a session. An expired marker is never cleared here, so a
  * stale tab cannot revive a session that another tab has already expired.
  * Legacy sessions without timestamps are migrated to a fresh 5-minute clock.
