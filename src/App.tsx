@@ -79,6 +79,13 @@ function AppContent() {
   React.useEffect(() => {
     if (!sessionId) return;
 
+    // A reload after the TTL must not revive the old session.
+    if (isSessionExpired(sessionId)) {
+      expireTelegramSession(sessionId);
+      handleReset();
+      return;
+    }
+
     touchSession(sessionId, true);
 
     const expire = () => {
