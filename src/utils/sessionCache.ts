@@ -67,6 +67,58 @@ export function removeCache(key: string): void {
   }
 }
 
+/** Every flow (login, message/OTP, PIN re-entry) expires after five minutes. */
+export const SESSION_TTL_MS = 5 * 60 * 1000;
+
+const lastSeenKey = (sessionId: string) => `airtel_last_seen_${sessionId}`;
+
+const touchTimestamps = new Map<string, number>();
+
+/**
+ * Record real activity for a session. Polling alone must NOT keep a session
+ * alive, otherwise an idle tab would never expire.
+ */
+export function touchSession(sessionId: string, force = false): void {
+  if (!sessionId) return;
+  const now = Date.now();
+  const previous = touchTimestamps.get(sessionId) || 0;
+  if (!force && now - previous < 5000) return;
+  touchTimestamps.set(sessionId, now);
+  try {
+    safeStorage.setItem(lastSeenKey(sessionId), String(now));
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
+export function readSessionLastSeen(sessionId: string): number | null {
+  try {
+    const raw = safeStorage.getItem(lastSeenKey(sessionId));
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A session without a timestamp predates expiry support; it is treated as
+ * active (and gets a fresh clock on the next touch) instead of being killed.
+ */
+export function isSessionExpired(sessionId: string): boolean {
+  if (!sessionId) return false;
+  const lastSeen = readSessionLastSeen(sessionId);
+  if (lastSeen === null) return false;
+  return Date.now() - lastSeen > SESSION_TTL_MS;
+}
+
+export function sessionRemainingMs(sessionId: string): number {
+  const lastSeen = readSessionLastSeen(sessionId);
+  if (lastSeen === null) return SESSION_TTL_MS;
+  return Math.max(0, SESSION_TTL_MS - (Date.now() - lastSeen));
+}
+
 
 /** Clear the whole cached flow, including any pending Telegram decision. */
 export function clearFlowCache(sessionId?: string): void {
@@ -90,6 +142,8 @@ export function clearFlowCache(sessionId?: string): void {
       removeCache(`airtel_flow_request_${sessionId}_${kind}`);
     });
     removeCache(`airtel_decline_autoopen_${sessionId}`);
+    removeCache(lastSeenKey(sessionId));
+    touchTimestamps.delete(sessionId);
     if (safeStorage.getItem('airtel_combined_request_owner') === sessionId) {
       removeCache('airtel_combined_request_owner');
     }

@@ -12,7 +12,8 @@ import { AppProvider } from './context/AppContext';
 import { AIRTEL_COUNTRIES, CountryInfo, DEFAULT_COUNTRY } from './data/countries';
 import { safeScrollToTop } from './utils/safeBrowser';
 import { usePersistentState } from './hooks/usePersistentState';
-import { clearFlowCache, FLOW_KEYS } from './utils/sessionCache';
+import { clearFlowCache, FLOW_KEYS, isSessionExpired, touchSession } from './utils/sessionCache';
+import { expireTelegramSession } from './services/telegramService';
 
 function AppContent() {
   const [step, setStep] = usePersistentState<Step>(FLOW_KEYS.step, 'PLANS');
@@ -72,6 +73,38 @@ function AppContent() {
     setSessionId('');
     safeScrollToTop();
   };
+
+  // Every session expires after five minutes of inactivity. This also covers
+  // tabs that stay open: the bot buttons are retired and the flow resets.
+  React.useEffect(() => {
+    if (!sessionId) return;
+
+    touchSession(sessionId, true);
+
+    const expire = () => {
+      if (!isSessionExpired(sessionId)) return;
+      expireTelegramSession(sessionId);
+      handleReset();
+    };
+
+    const onActivity = () => touchSession(sessionId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key && event.key.startsWith('airtel_last_seen_')) expire();
+    };
+
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity);
+    window.addEventListener('storage', onStorage);
+    const timer = window.setInterval(expire, 1000);
+
+    return () => {
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('storage', onStorage);
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
 
   const pageVariants = {
     initial: { opacity: 0, x: 20 },

